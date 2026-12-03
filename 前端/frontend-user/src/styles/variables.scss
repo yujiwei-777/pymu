@@ -1,0 +1,24 @@
+$theme-primary: #10c0b5; // aqua primary
+$theme-primary-600: #0b9e94;
+$theme-accent: #f3b24c; // warm amber accent
+$theme-bg: #0b1220; // deep night background
+$theme-surface: #10192b; // panel base
+$theme-text: #e5ecf5; // light ink
+$theme-muted: #94a9c6; // muted steel
+$radius: 16px;
+$shadow: 0 18px 46px rgba(0, 0, 0, 0.3);
+
+:root {
+  --theme-primary: #{$theme-primary};
+  --theme-primary-600: #{$theme-primary-600};
+  --theme-accent: #{$theme-accent};
+  --theme-bg: #{$theme-bg};
+  --theme-surface: #{$theme-surface};
+  --theme-text: #{$theme-text};
+  --theme-muted: #{$theme-muted};
+  --radius: #{$radius};
+  --shadow: #{$shadow};
+  --paper-edge: #1f2a44;
+  --paper-shadow: rgba(6, 10, 24, 0.45);
+}
+

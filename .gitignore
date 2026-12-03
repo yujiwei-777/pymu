@@ -1,0 +1,57 @@
+# Local configuration
+.env
+.env.*
+!.env.example
+!.env.development
+!.env.production
+*.local
+*.pem
+*.key
+
+# Python and Node
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+
+# Generated clients, uploads and database exports
+/backend/app/static/admin/
+/backend/app/static/user/
+uploads/
+temp_audio/
+unpackage/
+*.log
+*.sqlite*
+*.db
+/*.sql
+
+# Datasets, weights and training output
+GTZAN/
+GTZAN_TEST/
+runs/
+*.ckpt
+*.pth
+*.pt
+/backend/app/nn/features_30_sec_final.csv
+/模型/*.csv
+/模型/training_results_cuda.json
+
+# Editor and archive files
+.idea/
+.vscode/
+.hbuilderx/
+.DS_Store
+Thumbs.db
+*.7z
+*.zip
+
+/backend/app/MDX23-v2-2.5-barbara/input/
+/backend/app/MDX23-v2-2.5-barbara/output/
+*.onnx
+*.safetensors
+*.th
