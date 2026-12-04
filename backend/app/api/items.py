@@ -1,14 +1,14 @@
 from flask import request
 from flask_restx import Namespace, Resource, fields, reqparse
-from flask_jwt_extended import jwt_required, get_jwt_identity, jwt_required
+from flask_jwt_extended import jwt_required, get_jwt_identity
 from sqlalchemy import func, desc, asc, and_, or_
+from sqlalchemy.orm import joinedload
 from datetime import datetime, timedelta
 from app import db
 from app.models.item import Item, Category
 from app.models.behavior import UserBehavior, UserLike, UserCollection, UserRating
 from app.models.system import Banner
 from app.models.comment import Comment
-from app.utils.helpers import paginate_query
 from app.utils.decorators import get_current_user
 
 api = Namespace('items', description='物品相关接口')
@@ -275,8 +275,8 @@ class ItemList(Resource):
     def get(self):
         """获取物品列表 - 支持多维度筛选和排序"""
         # Pagination parameters
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
+        page = max(request.args.get('page', 1, type=int), 1)
+        per_page = min(max(request.args.get('per_page', 20, type=int), 1), 100)
         
         # Filter parameters
         category_id = request.args.get('category_id', type=int)
@@ -300,7 +300,7 @@ class ItemList(Resource):
         
         # Search by keyword in name only
         if keyword:
-            query = query.filter(Item.name.contains(keyword))
+            query = query.filter(Item.name.contains(keyword, autoescape=True))
         
         # Filter by date
         if date_filter:
@@ -366,7 +366,8 @@ class ItemList(Resource):
         else:
             query = query.order_by(order_by)
         
-        # Paginate results
+        # Stable ordering keeps tied rows on the same page across requests.
+        query = query.options(joinedload(Item.category)).order_by(Item.id.desc())
         pagination = query.paginate(page=page, per_page=per_page, error_out=False)
         
         # Build response
@@ -680,8 +681,8 @@ class ItemComments(Resource):
         if not item or item.status == 0:
             return {'message': '物品不存在'}, 404
         
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
+        page = max(request.args.get('page', 1, type=int), 1)
+        per_page = min(max(request.args.get('per_page', 20, type=int), 1), 100)
         
         # Get root comments (parent_id is None)
         query = Comment.query.filter_by(
@@ -795,15 +796,15 @@ class ItemSearch(Resource):
         # Sort and pagination
         sort = request.args.get('sort', 'relevance')  # relevance, hot, rating, price, created
         order = request.args.get('order', 'desc')
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
+        page = max(request.args.get('page', 1, type=int), 1)
+        per_page = min(max(request.args.get('per_page', 20, type=int), 1), 100)
         
         # Base query
         query = Item.query.filter_by(status=1)
         
         # Apply search query - search in title only
         if q:
-            query = query.filter(Item.name.contains(q))
+            query = query.filter(Item.name.contains(q, autoescape=True))
         
         # Category filter
         if category_id:
@@ -838,7 +839,7 @@ class ItemSearch(Resource):
         else:
             query = query.order_by(desc(Item.created_at))
         
-        # Execute query with pagination
+        query = query.options(joinedload(Item.category)).order_by(Item.id.desc())
         pagination = query.paginate(page=page, per_page=per_page, error_out=False)
         
         # Build response
@@ -870,10 +871,11 @@ class HotItems(Resource):
     def get(self):
         """获取热门物品"""
         limit = request.args.get('limit', 10, type=int)
-        limit = min(limit, 50)  # Max 50 items
+        limit = min(max(limit, 1), 50)
         
         items = Item.query.filter_by(status=1)\
-            .order_by(Item.hot_score.desc())\
+            .options(joinedload(Item.category))\
+            .order_by(Item.hot_score.desc(), Item.id.desc())\
             .limit(limit)\
             .all()
         
@@ -909,13 +911,13 @@ class CategoryItems(Resource):
         if not category or category.status == 0:
             return {'message': '分类不存在'}, 404
         
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
+        page = max(request.args.get('page', 1, type=int), 1)
+        per_page = min(max(request.args.get('per_page', 20, type=int), 1), 100)
         
         query = Item.query.filter_by(
             category_id=category_id,
             status=1
-        ).order_by(Item.created_at.desc())
+        ).options(joinedload(Item.category)).order_by(Item.created_at.desc(), Item.id.desc())
         
         pagination = query.paginate(page=page, per_page=per_page, error_out=False)
         

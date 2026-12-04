@@ -8,7 +8,7 @@
         <!-- 封面悬浮播放按钮（始终显示） -->
         <div class="play-overlay">
           <el-button 
-            icon="el-icon-video-play" 
+            aria-label="播放音乐" :icon="VideoPlay"
             type="primary" 
             circle 
             size="large"
@@ -28,7 +28,7 @@
         <div class="row">
           <!-- 播放按钮（始终显示） -->
           <el-button 
-            icon="el-icon-play" 
+            :icon="VideoPlay"
             type="success"
             @click="playMusic"
             style="margin-right: 8px;"
@@ -51,7 +51,7 @@
       <div class="content-body" v-html="DOMPurify.sanitize(item.detail || '', { USE_PROFILES: { html: true } })"></div>
     </div>
 
-    <section class="section">
+    <section v-if="similar.length" class="section">
       <h3>相似音乐</h3>
       <div class="grid">
         <movie-card v-for="m in similar" :key="m.id" :item="m" @click="$router.push(`/items/${m.id}`)" />
@@ -66,9 +66,10 @@
 
 <script setup>
 import DOMPurify from 'dompurify'
-import { onMounted, ref, computed, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { VideoPlay } from '@element-plus/icons-vue'
 import { assetUrl } from '../api/http'
 import { 
   getItemDetail, 
@@ -77,8 +78,7 @@ import {
   collectItem, 
   uncollectItem, 
   rateItem, 
-  viewItem,
-  getItemAttachmentPath
+  viewItem
 } from '../api/items'
 import { getItemBased } from '../api/recommend'
 import MovieCard from '../components/movie-card.vue'
@@ -98,82 +98,53 @@ const op = ref({ like: false, collect: false, rate: false })
 const user = useUserStore()
 const authed = computed(() => user.isAuthed)
 
-// 新增：全局音频状态实例
 const audioStore = useAudioStore()
+const cover = computed(() => assetUrl(item.value?.cover_image))
+const musicUrl = computed(() => assetUrl(item.value?.file_path))
 
-// 存储音乐文件路径
-const musicFilePath = ref('')
-
-// 封面图地址
-const cover = computed(() => assetUrl(item.value?.cover_image || ''))
-
-// 音乐文件完整播放地址
-const musicUrl = computed(() => {
-  if (musicFilePath.value) {
-    return assetUrl(musicFilePath.value)
-  }
-  return ''
-})
-
-// 获取音乐附件路径
-async function getMusicAttachmentPath() {
-  try {
-    const res = await getItemAttachmentPath(id.value)
-    musicFilePath.value = res.data.file_path || ''
-  } catch (err) {
-    console.error('获取附件路径失败：', err.response?.data?.message || err.message)
-    musicFilePath.value = ''
-    ElMessage.warning('获取音乐文件失败，无法播放')
-  }
-}
-
-async function load() {
-  loading.value = true
-  try {
-    // 1. 获取物品基础信息
-    const { data } = await getItemDetail(id.value)
-    item.value = data
-    myRating.value = data?.user_rating || 0
-    
-    // 2. 记录浏览量
-    viewItem(id.value)
-    
-    // 3. 获取相似音乐
-    const s = await getItemBased(id.value)
-    similar.value = s.data?.recommendations || []
-    
-    // 4. 获取音乐附件路径
-    await getMusicAttachmentPath()
-  } catch (err) {
-    console.error('加载数据失败：', err)
-    ElMessage.error('加载失败，请刷新重试')
-  } finally {
-    loading.value = false
-  }
-}
-
-// 播放音乐 → 同步到全局音频播放器
 function playMusic() {
-  // 无音频文件时给出提示
-  if (!musicFilePath.value) {
-    ElMessage.warning('暂无可用的音频文件！')
+  if (!musicUrl.value) {
+    ElMessage.warning('暂无可用的音频文件')
     return
   }
+  audioStore.updatePlayAudio(musicUrl.value, {
+    title: item.value.name,
+    artist: item.value.artist,
+    album: item.value.album,
+    cover: cover.value
+  })
+}
 
-  // 组装歌曲信息 → 新增 cover 字段
-  const songInfo = {
-    title: item.value.name || '未知歌曲',
-    artist: item.value.artist || '未知歌手',
-    album: item.value.album || '未知专辑',
-    cover: cover.value // 新增：传递封面图片链接（复用已有的cover计算属性）
+watch(id, async (itemId, _, onCleanup) => {
+  if (!itemId) return
+  const controller = new AbortController()
+  const options = { signal: controller.signal }
+  onCleanup(() => controller.abort())
+  loading.value = true
+  item.value = null
+  similar.value = []
+  try {
+    const { data } = await getItemDetail(itemId, options)
+    if (controller.signal.aborted) return
+    item.value = data
+    myRating.value = data.user_rating || 0
+    viewItem(itemId).catch(() => {})
+  } catch (error) {
+    if (!controller.signal.aborted && error.response?.status !== 404) {
+      ElMessage.error('加载失败，请刷新重试')
+    }
+    return
+  } finally {
+    if (!controller.signal.aborted) loading.value = false
   }
 
-  // 更新全局音频状态（核心：触发全局播放器加载并播放）
-  audioStore.updatePlayAudio(musicUrl.value, songInfo)
-  
-  // 提示播放成功（可选）
-  ElMessage.success(`开始播放：${songInfo.title}`)
-}
+  try {
+    const { data } = await getItemBased(itemId, options)
+    if (!controller.signal.aborted) similar.value = data.recommendations || []
+  } catch {
+    // The main track remains playable if recommendations fail.
+  }
+}, { immediate: true })
 
 async function toggleLike() {
   if (!item.value || !authed.value) return
@@ -222,8 +193,6 @@ async function onRate(v) {
   }
 }
 
-onMounted(load)
-watch(id, load)
 </script>
 
 <style scoped>

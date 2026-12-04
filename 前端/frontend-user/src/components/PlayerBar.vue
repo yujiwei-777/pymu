@@ -5,7 +5,7 @@
       <!-- 歌曲信息 -->
       <div class="song-info">
         <img 
-          :src="audioStore.songInfo.cover || 'https://picsum.photos/60/60?random=1'" 
+          :src="audioStore.songInfo.cover || defaultCover"
           class="song-cover" 
           :alt="audioStore.songInfo.title || '歌曲封面'"
         >
@@ -18,7 +18,7 @@
       <!-- 核心控制区 -->
       <div class="player-core">
         <div class="control-buttons">
-          <button class="btn" @click="togglePlay">
+          <button class="btn" @click="togglePlay" :disabled="!audioStore.audioUrl" :aria-label="audioStore.isPlaying ? '暂停' : '播放'">
             {{ audioStore.isPlaying ? '❚❚' : '▶' }}
           </button>
         </div>
@@ -37,7 +37,7 @@
 
       <!-- 操作按钮 -->
       <div class="player-actions">
-        <button class="expand-btn" @click="toggleExpand">
+        <button class="expand-btn" @click="toggleExpand" :aria-expanded="isExpanded" :aria-label="isExpanded ? '收起播放器' : '展开播放器'">
           {{ isExpanded ? '↓' : '↑' }}
         </button>
       </div>
@@ -49,7 +49,7 @@
         <!-- 左侧：歌曲信息和控制 -->
         <div class="visualization-left">
           <img 
-            :src="audioStore.songInfo.cover || 'https://picsum.photos/400/400?random=1'" 
+            :src="audioStore.songInfo.cover || defaultCover"
             class="fullscreen-cover" 
             :alt="audioStore.songInfo.title || '全屏歌曲封面'"
           >
@@ -73,7 +73,7 @@
             
             <div class="control-row">
               <button @click="toggleAnimation" class="animation-toggle">
-                {{ animationRunning ? '暂停分析' : '开始分析' }}
+                {{ analysisEnabled ? '暂停分析' : '开始分析' }}
               </button>
               <button @click="resetVisualizer" class="reset-btn">重置</button>
               <button @click="toggleFreeze" class="freeze-btn">
@@ -126,7 +126,7 @@
           
           <!-- 简化的控制按钮 -->
           <div class="fullscreen-controls">
-            <button class="btn play-btn large" @click="togglePlay">
+            <button class="btn play-btn large" @click="togglePlay" :disabled="!audioStore.audioUrl" :aria-label="audioStore.isPlaying ? '暂停' : '播放'">
               {{ audioStore.isPlaying ? '❚❚' : '▶' }}
             </button>
           </div>
@@ -138,204 +138,165 @@
     <audio 
       ref="audioRef"
       @timeupdate="handleTimeUpdate"
+      @playing="syncPlayingState"
+      @pause="syncPlayingState"
       @ended="handleEnded"
       @loadedmetadata="handleLoadedMetadata"
       @error="handleAudioError"
-      preload="metadata"
+      preload="none"
       crossorigin="anonymous"  
     ></audio>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useAudioStore } from '../store/audio'
 
-// 引入音频全局状态
 const audioStore = useAudioStore()
-
-// Canvas元素引用
 const audioRef = ref(null)
 const canvasRef = ref(null)
-
-// 控制是否全屏展开
 const isExpanded = ref(false)
 const freezeDisplay = ref(false)
-
-// 音频分析相关变量
-const audioContext = ref(null)
-const analyser = ref(null)
-const source = ref(null)
-const animationId = ref(null)
-const animationRunning = ref(false)
+const analysisEnabled = ref(true)
 const sampleRate = ref(44100)
+const dynamicRange = ref(60)
+const fftSize = 2048
+const timeData = new Float32Array(fftSize)
+const defaultCover = import.meta.env.BASE_URL + 'logo.svg'
 
-// 波形图配置
-const dynamicRange = ref(60) // dB
-const fftSize = ref(2048)
+let audioContext
+let analyser
+let source
+let animationId
+let loadedUrl
+let playAttempt = 0
+let errorReported = false
+let previousOverflow = ''
 
-// 音频数据
-const timeData = ref(new Float32Array(2048))
-
-// 时间刻度
 const timeScaleMarkers = computed(() => {
-  const markers = []
   const maxTime = audioStore.duration || 10
-  for (let i = 0; i <= 5; i++) {
-    markers.push((maxTime * i) / 5)
-  }
-  return markers
+  return Array.from({ length: 6 }, (_, index) => maxTime * index / 5)
 })
 
-// ========== 核心：监听全局状态变化 ==========
-watch(
-  () => audioStore.audioUrl,
-  (newUrl) => {
-    if (newUrl && audioRef.value) {
-      resetPlayer()
-      audioRef.value.src = newUrl
-      audioRef.value.crossOrigin = 'anonymous'
-      audioRef.value.load()
-      
-      initAudioAnalysis()
-      
-      if (audioStore.isPlaying) {
-        audioRef.value.play().catch(err => {
-          console.error('自动播放失败:', err)
-          audioStore.togglePlayStatus()
-        })
-      }
-    }
-  },
-  { immediate: true }
-)
+function reportAudioError(message) {
+  if (errorReported) return
+  errorReported = true
+  ElMessage.error(message)
+}
 
-// 监听播放状态
-watch(
-  () => audioStore.isPlaying,
-  (isPlaying) => {
-    if (!audioRef.value) return
-    try {
-      if (isPlaying) {
-        audioRef.value.play()
-        if (!animationRunning.value) {
-          startVisualization()
-        }
-      } else {
-        audioRef.value.pause()
-        if (animationRunning.value) {
-          stopVisualization()
-        }
-      }
-    } catch (err) {
-      console.error('播放状态同步失败:', err)
-    }
-  },
-  { immediate: true }
-)
-
-// 监听配置变化
-watch([dynamicRange], () => {
-  if (animationRunning.value) {
-    drawVisualization()
+async function playSelected() {
+  const audio = audioRef.value
+  const url = audioStore.audioUrl
+  if (!audio || !url) return
+  const attempt = ++playAttempt
+  errorReported = false
+  if (loadedUrl !== url) {
+    loadedUrl = url
+    audio.src = url
   }
-})
-
-// ========== 音频分析方法 ==========
-// 初始化音频分析器
-const initAudioAnalysis = () => {
-  if (analyser.value && audioContext.value) {
-    stopVisualization()
-    if (source.value) {
-      source.value.disconnect()
-    }
-  }
-  
   try {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext
-    if (!AudioContextClass) {
-      console.warn('浏览器不支持Web Audio API')
-      return
-    }
-    
-    audioContext.value = new AudioContextClass()
-    sampleRate.value = audioContext.value.sampleRate
-    analyser.value = audioContext.value.createAnalyser()
-    
-    // 配置分析器
-    analyser.value.fftSize = fftSize.value
-    analyser.value.smoothingTimeConstant = 0.8
-    
-    // 获取缓冲区大小
-    timeData.value = new Float32Array(analyser.value.fftSize)
-    
+    if (audioContext?.state === 'suspended') audioContext.resume().catch(() => {})
+    await audio.play()
   } catch (error) {
-    console.error('初始化音频分析器失败:', error)
+    if (attempt !== playAttempt || error.name === 'AbortError') return
+    syncPlayingState()
+    reportAudioError(error.name === 'NotAllowedError' ? '请点击播放按钮继续' : '无法播放这首音乐')
   }
 }
 
-// 连接音频源到分析器
-const connectAudioSource = () => {
-  if (!audioRef.value || !audioContext.value || !analyser.value) return
-  
-  try {
-    if (audioContext.value.state === 'suspended') {
-      audioContext.value.resume()
-    }
-    
-    source.value = audioContext.value.createMediaElementSource(audioRef.value)
-    source.value.connect(analyser.value)
-    analyser.value.connect(audioContext.value.destination)
-    
-  } catch (error) {
-    console.error('连接音频源失败:', error)
+function togglePlay() {
+  const audio = audioRef.value
+  if (!audio || !audioStore.audioUrl) return
+  if (audio.paused || audio.ended) {
+    playSelected()
+  } else {
+    playAttempt += 1
+    audio.pause()
   }
 }
 
-// ========== 波形图绘制方法 ==========
-// 启动可视化
-const startVisualization = () => {
-  if (!canvasRef.value || !analyser.value) {
-    console.warn('Canvas或分析器未初始化')
+function syncPlayingState() {
+  const audio = audioRef.value
+  if (!audio) return
+  audioStore.isPlaying = !audio.paused && !audio.ended && !audio.error
+  syncVisualization()
+}
+
+function handleEnded() {
+  audioStore.currentTime = 0
+  syncPlayingState()
+}
+
+function handleTimeUpdate() {
+  const audio = audioRef.value
+  if (audio && !audio.ended) audioStore.currentTime = audio.currentTime
+}
+
+function handleLoadedMetadata() {
+  const duration = audioRef.value?.duration
+  audioStore.duration = Number.isFinite(duration) ? duration : 0
+}
+
+function handleAudioError() {
+  syncPlayingState()
+  if (audioRef.value?.error) reportAudioError('音频文件无法加载')
+}
+
+function updateProgress(event) {
+  const audio = audioRef.value
+  const bounds = event.currentTarget.getBoundingClientRect()
+  if (!audio || !audioStore.duration || !bounds.width) return
+  const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width))
+  audio.currentTime = ratio * audioStore.duration
+  audioStore.currentTime = audio.currentTime
+}
+
+function initAudioAnalysis() {
+  const Context = window.AudioContext || window.webkitAudioContext
+  if (analyser || !Context || !audioRef.value) return
+  try {
+    audioContext = new Context()
+    source = audioContext.createMediaElementSource(audioRef.value)
+    analyser = audioContext.createAnalyser()
+    analyser.fftSize = fftSize
+    source.connect(analyser)
+    analyser.connect(audioContext.destination)
+    sampleRate.value = audioContext.sampleRate
+  } catch {
+    audioContext?.close().catch(() => {})
+    audioContext = undefined
+    analyser = undefined
+  }
+}
+
+function syncVisualization() {
+  const visible = isExpanded.value && canvasRef.value && analysisEnabled.value &&
+    !freezeDisplay.value && audioStore.isPlaying && !document.hidden
+  if (!visible) {
+    if (animationId !== undefined) cancelAnimationFrame(animationId)
+    animationId = undefined
     return
   }
-  
-  connectAudioSource()
-  
-  animationRunning.value = true
-  animateVisualization()
+  initAudioAnalysis()
+  if (!analyser || animationId !== undefined) return
+  if (audioContext.state === 'suspended') audioContext.resume().catch(() => {})
+  animationId = requestAnimationFrame(animateVisualization)
 }
 
-// 停止可视化
-const stopVisualization = () => {
-  animationRunning.value = false
-  if (animationId.value) {
-    cancelAnimationFrame(animationId.value)
-    animationId.value = null
-  }
+function animateVisualization() {
+  analyser.getFloatTimeDomainData(timeData)
+  drawVisualization()
+  animationId = requestAnimationFrame(animateVisualization)
 }
 
-// 动画循环
-const animateVisualization = () => {
-  if (!animationRunning.value || !analyser.value) return
-  
-  // 获取波形数据
-  analyser.value.getFloatTimeDomainData(timeData.value)
-  
-  // 绘制波形图
-  if (!freezeDisplay.value) {
-    drawVisualization()
-  }
-  
-  animationId.value = requestAnimationFrame(animateVisualization)
-}
-
-// 绘制波形图
 const drawVisualization = () => {
   const canvas = canvasRef.value
   if (!canvas) return
   
   const ctx = canvas.getContext('2d')
+  if (!ctx) return
   const width = canvas.width
   const height = canvas.height
   
@@ -345,13 +306,14 @@ const drawVisualization = () => {
   
   // 绘制波形图
   const centerY = height / 2
-  const sliceWidth = width / timeData.value.length
+  const sliceWidth = width / (timeData.length - 1)
+  const gain = 10 ** ((Number(dynamicRange.value) - 60) / 20)
   
   // 绘制波形背景
   ctx.beginPath()
   ctx.moveTo(0, centerY)
-  for (let i = 0; i < timeData.value.length; i++) {
-    const value = timeData.value[i]
+  for (let i = 0; i < timeData.length; i++) {
+    const value = Math.max(-1, Math.min(1, timeData[i] * gain))
     const x = i * sliceWidth
     const y = centerY + value * centerY * 0.8
     
@@ -366,8 +328,8 @@ const drawVisualization = () => {
   ctx.lineWidth = 2
   ctx.strokeStyle = '#1DB954'
   
-  for (let i = 0; i < timeData.value.length; i++) {
-    const value = timeData.value[i]
+  for (let i = 0; i < timeData.length; i++) {
+    const value = Math.max(-1, Math.min(1, timeData[i] * gain))
     const x = i * sliceWidth
     const y = centerY + value * centerY * 0.8
     
@@ -418,171 +380,78 @@ const drawGrid = (ctx, width, height) => {
   }
 }
 
-// ========== 控制方法 ==========
-// 切换展开/收起
-const toggleExpand = () => {
+
+async function toggleExpand() {
   isExpanded.value = !isExpanded.value
-  document.body.style.overflow = isExpanded.value ? 'hidden' : ''
-  
-  if (isExpanded.value && canvasRef.value) {
-    nextTick(() => {
-      resizeCanvas()
-    })
+  if (isExpanded.value) {
+    previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    await nextTick()
+    resizeCanvas()
+  } else {
+    document.body.style.overflow = previousOverflow
   }
+  syncVisualization()
 }
 
-// 调整Canvas尺寸
-const resizeCanvas = () => {
-  if (!canvasRef.value) return
-  
-  const container = canvasRef.value.parentElement
+function resizeCanvas() {
+  const canvas = canvasRef.value
+  const container = canvas?.parentElement
   if (!container) return
-  
-  const width = container.clientWidth
-  const height = container.clientHeight
-  
-  canvasRef.value.width = width
-  canvasRef.value.height = height
-  
-  // 重新绘制
+  canvas.width = container.clientWidth
+  canvas.height = container.clientHeight
   drawVisualization()
 }
 
-// 切换动画
-const toggleAnimation = () => {
-  if (animationRunning.value) {
-    stopVisualization()
-  } else {
-    startVisualization()
-  }
+function toggleAnimation() {
+  analysisEnabled.value = !analysisEnabled.value
+  syncVisualization()
 }
 
-// 切换冻结显示
-const toggleFreeze = () => {
+function toggleFreeze() {
   freezeDisplay.value = !freezeDisplay.value
+  syncVisualization()
 }
 
-// 重置可视化器
-const resetVisualizer = () => {
-  stopVisualization()
+function resetVisualizer() {
   dynamicRange.value = 60
-  initAudioAnalysis()
-  
-  if (audioStore.isPlaying) {
-    startVisualization()
-  }
+  freezeDisplay.value = false
+  analysisEnabled.value = true
+  timeData.fill(0)
+  drawVisualization()
+  syncVisualization()
 }
 
-// 播放/暂停切换
-const togglePlay = async () => {
-  if (!audioRef.value) return
-  
-  try {
-    if (audioStore.isPlaying) {
-      audioRef.value.pause()
-      stopVisualization()
-    } else {
-      await audioRef.value.play()
-      if (audioContext.value && audioContext.value.state === 'suspended') {
-        await audioContext.value.resume()
-      }
-      startVisualization()
-    }
-    audioStore.togglePlayStatus()
-  } catch (error) {
-    console.error('播放/暂停失败:', error)
-    alert('音频播放失败，请检查：\n1. MinIO链接是否有效\n2. MinIO是否开启跨域\n3. 文件是否为合法音频格式\n4. MinIO桶的访问权限')
-  }
-}
-
-// ========== 音频事件处理方法 ==========
-const handleEnded = () => {
-  audioStore.isPlaying = false
-  audioStore.currentTime = 0
-  stopVisualization()
-}
-
-const handleTimeUpdate = () => {
-  if (!audioRef.value) return
-  audioStore.updateCurrentTime(audioRef.value.currentTime)
-}
-
-const handleLoadedMetadata = () => {
-  if (!audioRef.value) return
-  audioStore.updateDuration(audioRef.value.duration || 0)
-}
-
-const handleAudioError = (e) => {
-  console.error('音频错误:', e)
-  alert('音频加载失败，请检查：\n1. MinIO链接是否有效\n2. MinIO是否开启跨域\n3. 文件是否为合法音频格式\n4. MinIO桶的访问权限')
-}
-
-// 更新播放进度
-const updateProgress = (e) => {
-  if (!audioStore.duration || !audioRef.value) return
-  
-  const barWidth = e.currentTarget.clientWidth
-  const clickPosition = e.offsetX
-  const newTime = (clickPosition / barWidth) * audioStore.duration
-  audioRef.value.currentTime = newTime
-  audioStore.updateCurrentTime(newTime)
-}
-
-// 格式化时间
-const formatTime = (time) => {
-  if (isNaN(time) || time === Infinity) return '00:00'
-  
+function formatTime(time) {
+  if (!Number.isFinite(time)) return '00:00'
   const minutes = Math.floor(time / 60)
   const seconds = Math.floor(time % 60)
-  return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`
+  return [minutes, seconds].map(part => String(part).padStart(2, '0')).join(':')
 }
 
-// 格式化短时间（用于刻度）
-const formatTimeShort = (time) => {
-  if (time < 60) {
-    return `${time.toFixed(1)}s`
-  } else {
-    const minutes = Math.floor(time / 60)
-    const seconds = Math.floor(time % 60)
-    return `${minutes}:${seconds.toString().padStart(2, '0')}`
-  }
+function formatTimeShort(time) {
+  return time < 60 ? time.toFixed(1) + 's' : formatTime(time)
 }
 
-// 重置播放器状态
-const resetPlayer = () => {
-  audioStore.isPlaying = false
-  audioStore.currentTime = 0
-  stopVisualization()
-  
-  if (audioRef.value) {
-    audioRef.value.pause()
-    audioRef.value.currentTime = 0
-  }
-}
+watch(dynamicRange, () => {
+  if (!freezeDisplay.value) drawVisualization()
+})
+watch(() => audioStore.playRequest, playSelected, { flush: 'sync' })
 
-// 监听窗口大小变化
-const handleResize = () => {
-  if (canvasRef.value && isExpanded.value) {
-    resizeCanvas()
-  }
-}
-
-// 初始化
 onMounted(() => {
-  console.log('波形图播放器初始化')
-  
-  window.addEventListener('resize', handleResize)
-  initAudioAnalysis()
+  window.addEventListener('resize', resizeCanvas)
+  document.addEventListener('visibilitychange', syncVisualization)
+  if (audioStore.audioUrl) playSelected()
 })
 
-// 清理资源
 onUnmounted(() => {
-  stopVisualization()
-  window.removeEventListener('resize', handleResize)
-  
-  if (audioContext.value) {
-    audioContext.value.close()
-  }
+  playAttempt += 1
+  if (animationId !== undefined) cancelAnimationFrame(animationId)
+  if (isExpanded.value) document.body.style.overflow = previousOverflow
+  window.removeEventListener('resize', resizeCanvas)
+  document.removeEventListener('visibilitychange', syncVisualization)
+  source?.disconnect()
+  audioContext?.close().catch(() => {})
 })
 </script>
 

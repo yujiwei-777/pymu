@@ -1,9 +1,8 @@
 import io
-import struct
 import tempfile
 import unittest
 import wave
-from pathlib import Path
+from datetime import datetime
 from unittest.mock import patch
 
 from app import create_app, db
@@ -84,16 +83,52 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(served.data, b'234')
         served.close()
 
-    def test_analyze_wav(self):
+    def test_catalog_literal_search_and_stable_pagination(self):
+        timestamp = datetime(2026, 1, 1)
+        items = [
+            Item(name=name, category=self.category, created_at=timestamp)
+            for name in ('100% Jazz', '100X Jazz', 'Track_A', 'TrackBA')
+        ]
+        db.session.add_all(items)
+        db.session.commit()
+
+        catalog = self.client.get('/api/items', query_string={'keyword': '%', 'page': 0, 'per_page': 500})
+        self.assertEqual(catalog.status_code, 200)
+        data = catalog.get_json()
+        self.assertEqual((data['page'], data['per_page'], data['total']), (1, 100, 1))
+        self.assertEqual(data['items'][0]['category_name'], 'Jazz')
+        self.assertEqual(data['items'][0]['name'], '100% Jazz')
+
+        search = self.client.get('/api/items/search', query_string={'q': '_'})
+        self.assertEqual([row['name'] for row in search.get_json()['results']], ['Track_A'])
+        for page, expected in ((1, items[3]), (2, items[2])):
+            response = self.client.get('/api/items', query_string={'page': page, 'per_page': 1})
+            self.assertEqual(response.get_json()['items'][0]['id'], expected.id)
+
+    def test_analyze_stereo_pcm_24_wav(self):
         data = io.BytesIO()
+        left = (1 << 21).to_bytes(3, 'little', signed=True)
+        right = (1 << 22).to_bytes(3, 'little', signed=True)
         with wave.open(data, 'wb') as audio:
-            audio.setparams((1, 2, 44100, 0, 'NONE', 'not compressed'))
-            audio.writeframes(struct.pack('<hh', -10000, 10000) * 3000)
+            audio.setparams((2, 3, 8000, 0, 'NONE', 'not compressed'))
+            audio.writeframes((left + right) * 8000)
         data.seek(0)
         result = self.client.post('/api/audio-analyzer/upload', data={'file': (data, '测试.wav')})
         self.assertEqual(result.status_code, 200, result.get_json())
-        self.assertTrue(result.get_json()['success'], result.get_json().get('message'))
-        self.assertTrue(result.get_json()['spec_data'])
+        payload = result.get_json()
+        self.assertTrue(payload['success'], payload.get('message'))
+        self.assertEqual((payload['channels'], payload['sample_rate'], payload['duration']), (2, 8000, 1.0))
+        self.assertEqual(len(payload['wave_data']), 2048)
+        self.assertAlmostEqual(payload['wave_data'][0], 1536)
+        self.assertEqual(len(payload['spec_data']), 2048)
+        self.assertTrue(all(value == 0 for value in payload['spec_data']))
+
+    def test_unreadable_audio_returns_an_error(self):
+        result = self.client.post('/api/audio-analyzer/upload', data={
+            'file': (io.BytesIO(b'invalid audio'), 'track.wav'),
+        })
+        self.assertFalse(result.get_json()['success'])
+        self.assertEqual(result.get_json()['wave_data'], [])
 
     def test_separation_keeps_each_upload_and_result_separate(self):
         self.addCleanup(audio_separate.jobs.clear)

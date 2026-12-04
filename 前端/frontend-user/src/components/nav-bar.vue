@@ -63,7 +63,7 @@
           clearable
           value-key="name"
           size="large"
-          @keyup.enter.native="onSearch"
+          @keyup.enter="onSearch"
           @select="onSelect"
           style="width:100%"
         >
@@ -109,12 +109,14 @@ const active = computed(() => {
   return route.path
 })
 const keyword = ref('')
-watch(() => route.query.keyword, (v) => { if (typeof v === 'string') keyword.value = v })
+watch(() => route.query.keyword, (v) => {
+  keyword.value = typeof v === 'string' ? v : ''
+}, { immediate: true })
 
 const avatarUrl = computed(() => assetUrl(user.profile?.avatar || ''))
 
 function onSearch() {
-  router.push({ path: '/items', query: { keyword: keyword.value || undefined } })
+  router.push({ path: '/items', query: { keyword: keyword.value.trim() || undefined } })
 }
 async function querySearch(queryString, cb) {
   if (!queryString?.trim()) return cb([])
