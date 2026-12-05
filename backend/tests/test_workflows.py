@@ -3,21 +3,25 @@ import tempfile
 import unittest
 import wave
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import patch
 
 from app import create_app, db
-from app.api import audio_separate
 from app.models import Category, Item, User, UserRating
 from app.services.recommend_service import RecommendationService
+from app.services.separation import SeparationQueue
 from flask_jwt_extended import create_access_token
 
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
-        self.app = create_app('testing')
         self.uploads = tempfile.TemporaryDirectory()
         self.addCleanup(self.uploads.cleanup)
-        self.app.config['UPLOAD_FOLDER'] = self.uploads.name
+        self.paths = {
+            'UPLOAD_FOLDER': str(Path(self.uploads.name) / 'uploads'),
+            'SEPARATION_ROOT': str(Path(self.uploads.name) / 'separation'),
+        }
+        self.app = create_app('testing', self.paths)
         self.context = self.app.app_context()
         self.context.push()
         self.addCleanup(self.context.pop)
@@ -130,8 +134,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(result.get_json()['success'])
         self.assertEqual(result.get_json()['wave_data'], [])
 
-    def test_separation_keeps_each_upload_and_result_separate(self):
-        self.addCleanup(audio_separate.jobs.clear)
+    def test_demo_seed_is_idempotent_and_audio_is_playable(self):
+        runner = self.app.test_cli_runner()
+        for _ in range(2):
+            result = runner.invoke(args=['seed-demo'])
+            self.assertEqual(result.exit_code, 0, result.exception)
+        self.assertEqual(Item.query.filter(Item.file_path.contains('pymu-demo-')).count(), 3)
+        track = Item.query.filter(Item.file_path.contains('pymu-demo-')).first()
+        result = self.client.get(track.file_path, headers={'Range': 'bytes=0-3'})
+        self.assertEqual(result.status_code, 206)
+        self.assertEqual(result.data, b'RIFF')
+        result.close()
+
+    def test_separation_queue_survives_app_recreation(self):
         self.assertEqual(self.client.post('/api/audio-separate/upload', data={
             'audio': (io.BytesIO(b'bad'), 'music.mp3.txt'),
         }).status_code, 400)
@@ -143,31 +158,51 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(result.status_code, 200)
             job_id = result.get_json()['data']['job_id']
             ids.append(job_id)
-            self.addCleanup(audio_separate.shutil.rmtree, audio_separate.jobs[job_id].directory, True)
-        first, second = (audio_separate.jobs[job_id] for job_id in ids)
-        self.assertNotEqual(first.source, second.source)
-        self.assertEqual(first.source.read_bytes(), second.source.read_bytes())
+        first, second = ids
+        for job_id in (first, first, second):
+            result = self.client.post(f'/api/audio-separate/separate?job_id={job_id}')
+            self.assertEqual(result.get_json()['data']['status'], 'queued')
 
-        with patch.object(audio_separate, 'Thread') as worker:
-            response = self.client.post(f'/api/audio-separate/separate?job_id={first.id}')
-            self.assertEqual(response.status_code, 200)
-            busy = self.client.post(f'/api/audio-separate/separate?job_id={second.id}')
-            self.assertEqual(busy.status_code, 409)
-            worker.return_value.start.assert_called_once()
+        restarted = create_app('testing', self.paths).test_client()
+        worker = SeparationQueue(self.paths['SEPARATION_ROOT'])
+        worker2 = SeparationQueue(self.paths['SEPARATION_ROOT'])
 
-        first.output.mkdir()
-        name = 'vocals.wav'
-        (first.output / name).write_bytes(b'audio-files')
-        first.files = [name]
-        first.status = 'finished'
-        links = self.client.get(f'/api/audio-separate/download?job_id={first.id}')
+        def run(command, **options):
+            self.assertIsNone(worker2.claim())
+            source = Path(command[command.index('--input_audio') + 1])
+            self.assertEqual(source.read_bytes(), b'music')
+            output = Path(command[command.index('--output_folder') + 1])
+            (output / 'vocals.wav').write_bytes(b'audio-files')
+
+        with patch('app.services.separation.subprocess.run', side_effect=run):
+            result = self.app.test_cli_runner().invoke(args=['separation-worker', '--once'])
+            self.assertEqual(result.exit_code, 0, result.exception)
+        self.assertEqual(worker.get(second)['status'], 'queued')
+        links = restarted.get(f'/api/audio-separate/download?job_id={first}')
         self.assertEqual(links.status_code, 200, links.get_json())
         url = links.get_json()['data']['file_links'][0]
-        played = self.client.get(url, headers={'Range': 'bytes=0-4'})
+        played = restarted.get(url, headers={'Range': 'bytes=0-4'})
         self.assertEqual(played.status_code, 206)
         self.assertEqual(played.data, b'audio')
         played.close()
-        self.assertEqual(self.client.get(url.replace(first.id, second.id)).status_code, 404)
+        self.assertEqual(restarted.get(url.replace(first, second)).status_code, 404)
+
+    def test_separation_worker_handles_lost_and_failed_jobs(self):
+        uploaded = self.client.post('/api/audio-separate/upload', data={
+            'audio': (io.BytesIO(b'music'), 'track.wav'),
+        })
+        job_id = uploaded.get_json()['data']['job_id']
+        worker = self.app.extensions['separation_queue']
+        worker.submit(job_id)
+        with patch('app.services.separation.subprocess.run', side_effect=FileNotFoundError):
+            self.assertTrue(worker.run_next())
+        self.assertEqual(worker.get(job_id)['status'], 'failed')
+
+        with worker.connect() as db:
+            db.execute("UPDATE jobs SET status = 'running', updated = 0 WHERE id = ?", (job_id,))
+        db.close()
+        worker.cleanup()
+        self.assertEqual(worker.get(job_id)['status'], 'failed')
 
 
 if __name__ == '__main__':

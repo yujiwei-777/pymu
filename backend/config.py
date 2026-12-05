@@ -56,6 +56,10 @@ class Config:
 
     RESTX_MASK_SWAGGER = False
     RESTX_JSON = {'ensure_ascii': False}
+    SEPARATION_ROOT = os.getenv('SEPARATION_ROOT', str(BASE_DIR / 'instance' / 'separation'))
+    MDX_PYTHON = os.getenv('MDX_PYTHON')
+    MDX_CPU = os.getenv('MDX_CPU', '').lower() == 'true'
+    MDX_TIMEOUT = int(os.getenv('MDX_TIMEOUT', '1800'))
 
 
 class DevelopmentConfig(Config):

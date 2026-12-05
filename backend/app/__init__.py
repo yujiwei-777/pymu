@@ -4,29 +4,41 @@ from flask import Flask, redirect, send_from_directory, url_for
 from flask_sqlalchemy import SQLAlchemy
 from flask_jwt_extended import JWTManager
 from flask_cors import CORS
+from flask_migrate import Migrate
 from config import config
 
 # Initialize extensions
 db = SQLAlchemy()
 jwt = JWTManager()
+migrate = Migrate()
 
 
-def create_app(config_name=None):
+def create_app(config_name=None, overrides=None):
     """Application factory pattern"""
     if config_name is None:
         config_name = os.getenv('FLASK_ENV', 'development')
     
     app = Flask(__name__)
     app.config.from_object(config[config_name])
+    if overrides:
+        app.config.update(overrides)
     
     # Initialize extensions
     db.init_app(app)
     jwt.init_app(app)
+    migrate.init_app(app, db)
     CORS(app, origins=app.config['CORS_ORIGINS'])
     
     from app.api import api
+    from app.cli import register_commands
+    from app.services.separation import SeparationQueue
 
     Path(app.config['UPLOAD_FOLDER']).mkdir(parents=True, exist_ok=True)
+    app.extensions['separation_queue'] = SeparationQueue(
+        app.config['SEPARATION_ROOT'], app.config['MDX_PYTHON'],
+        app.config['MDX_CPU'], app.config['MDX_TIMEOUT'],
+    )
+    register_commands(app)
 
     @app.get('/')
     def user_index():
