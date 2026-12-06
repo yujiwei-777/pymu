@@ -1,13 +1,12 @@
-from flask import request
+from flask import abort, request
 from flask_restx import Namespace, Resource, fields, reqparse
 from flask_jwt_extended import jwt_required
 from app import db
 from app.models.forum import ForumPost, ForumReply, ForumPostLike
-from app.models.user import User
-from app.utils.decorators import get_current_user, admin_required
-from app.utils.helpers import paginate_query
-from sqlalchemy import desc, asc
-from datetime import datetime
+from app.utils.decorators import get_current_user
+from sqlalchemy import case, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
 
 api = Namespace('forum', description='论坛相关接口')
 
@@ -24,12 +23,12 @@ user_info_model = api.model('UserInfo', {
 # 帖子创建请求模型
 post_create_model = api.model('PostCreate', {
     'title': fields.String(required=True, description='帖子标题', min_length=1, max_length=200),
-    'content': fields.String(required=True, description='帖子内容', min_length=1),
+    'content': fields.String(required=True, description='帖子内容', min_length=1, max_length=10000),
 })
 
 # 回复创建请求模型
 reply_create_model = api.model('ReplyCreate', {
-    'content': fields.String(required=True, description='回复内容', min_length=1),
+    'content': fields.String(required=True, description='回复内容', min_length=1, max_length=10000),
     'reply_to_id': fields.Integer(description='回复目标ID（如果是回复其他回复）'),
 })
 
@@ -42,6 +41,7 @@ post_model = api.model('ForumPost', {
     'content': fields.String(description='内容'),
     'view_count': fields.Integer(description='浏览次数'),
     'like_count': fields.Integer(description='点赞数'),
+    'is_liked': fields.Boolean(description='当前用户是否已点赞'),
     'reply_count': fields.Integer(description='回复数'),
     'is_top': fields.Integer(description='是否置顶：1-是，0-否'),
     'is_essence': fields.Integer(description='是否精华：1-是，0-否'),
@@ -79,9 +79,6 @@ post_create_response = api.model('PostCreateResponse', {
     'post': fields.Nested(post_model, description='创建的帖子')
 })
 
-# 帖子详情响应模型
-post_detail_response = api.inherit('PostDetailResponse', post_model, {})
-
 # 回复列表响应模型
 reply_list_response = api.model('ReplyListResponse', {
     'replies': fields.List(fields.Nested(reply_model), description='回复列表'),
@@ -116,6 +113,58 @@ page_parser.add_argument('page', type=int, default=1, help='页码')
 page_parser.add_argument('per_page', type=int, default=20, help='每页数量')
 
 
+def active_user():
+    user = get_current_user()
+    if not user or user.status != 1:
+        abort(401, '账号不可用')
+    return user
+
+
+def visible_post(post_id):
+    return ForumPost.query.filter_by(id=post_id, status=1).first_or_404()
+
+
+def request_object():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        abort(400, '请求内容必须是 JSON 对象')
+    return data
+
+
+def paginate(query, key):
+    page = max(1, request.args.get('page', 1, type=int))
+    per_page = min(100, max(1, request.args.get('per_page', 20, type=int)))
+    result = query.paginate(page=page, per_page=per_page, error_out=False)
+    return {
+        key: [row.to_dict() for row in result.items],
+        'total': result.total,
+        'page': result.page,
+        'per_page': result.per_page,
+        'pages': result.pages,
+    }
+
+
+def increment(model, column, row_id, delta):
+    value = column + delta
+    if delta < 0:
+        value = case((column > 0, value), else_=0)
+    db.session.execute(update(model).where(model.id == row_id).values({column: value}))
+
+
+def create_like(user_id, model, row_id, field):
+    db.session.add(ForumPostLike(user_id=user_id, **{field: row_id}))
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        if ForumPostLike.query.filter_by(user_id=user_id, **{field: row_id}).first():
+            abort(400, '已经点赞过了')
+        raise
+    increment(model, model.like_count, row_id, 1)
+    db.session.commit()
+    return {'message': '点赞成功'}, 200
+
+
 @api.route('/posts')
 class ForumPosts(Resource):
     @api.expect(post_list_parser)
@@ -124,51 +173,26 @@ class ForumPosts(Resource):
     @api.doc(description='获取帖子列表')
     def get(self):
         """获取帖子列表"""
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
-        sort = request.args.get('sort', 'latest')  # latest, hot, replies
-        
-        query = ForumPost.query.filter_by(status=1)
-        
-        # Apply sorting
-        if sort == 'hot':
-            query = query.order_by(desc(ForumPost.like_count))
-        elif sort == 'replies':
-            query = query.order_by(desc(ForumPost.reply_count))
-        else:  # latest
-            query = query.order_by(desc(ForumPost.created_at))
-        
-        # Put topped posts first
-        query = query.order_by(desc(ForumPost.is_top))
-        
-        pagination = query.paginate(page=page, per_page=per_page, error_out=False)
-        
-        return {
-            'posts': [post.to_dict() for post in pagination.items],
-            'total': pagination.total,
-            'page': pagination.page,
-            'per_page': pagination.per_page,
-            'pages': pagination.pages
-        }, 200
+        sort = {'hot': ForumPost.like_count, 'replies': ForumPost.reply_count}
+        column = sort.get(request.args.get('sort'), ForumPost.created_at)
+        query = ForumPost.query.filter_by(status=1).options(joinedload(ForumPost.user))
+        return paginate(query.order_by(ForumPost.is_top.desc(), column.desc(), ForumPost.id.desc()), 'posts')
     
     @jwt_required()
-    @api.expect(post_create_model)
+    @api.expect(post_create_model, validate=True)
     @api.marshal_with(post_create_response, code=201)
     @api.response(201, '创建成功', post_create_response)
     @api.response(400, '参数错误')
     def post(self):
         """发布新帖子"""
-        user = get_current_user()
-        data = request.get_json()
+        user = active_user()
+        data = request_object()
         
         title = data.get('title', '').strip()
         content = data.get('content', '').strip()
         
         if not title or not content:
-            return {'message': '标题和内容不能为空'}, 400
-        
-        if len(title) > 200:
-            return {'message': '标题长度不能超过200字符'}, 400
+            abort(400, '标题和内容不能为空')
         
         # Create new post
         post = ForumPost(
@@ -183,32 +207,27 @@ class ForumPosts(Resource):
             status=1
         )
         
-        try:
-            db.session.add(post)
-            db.session.commit()
-            return {
-                'message': '发布成功',
-                'post': post.to_dict(detail=True)
-            }, 201
-        except Exception as e:
-            db.session.rollback()
-            return {'message': f'发布失败: {str(e)}'}, 500
+        db.session.add(post)
+        db.session.commit()
+        return {'message': '发布成功', 'post': post.to_dict(detail=True)}, 201
 
 
 @api.route('/posts/<int:post_id>')
 class ForumPostDetail(Resource):
+    @jwt_required(optional=True)
     @api.marshal_with(post_model)
     @api.response(200, '获取成功', post_model)
     @api.response(404, '帖子不存在')
     def get(self, post_id):
         """获取帖子详情"""
-        post = ForumPost.query.get_or_404(post_id)
-        
-        # Increment view count
-        post.view_count += 1
+        post = visible_post(post_id)
+        user = get_current_user()
+        liked = user is not None and db.session.scalar(select(ForumPostLike.id).filter_by(
+            user_id=user.id, post_id=post_id,
+        )) is not None
+        increment(ForumPost, ForumPost.view_count, post_id, 1)
         db.session.commit()
-        
-        return post.to_dict(detail=True), 200
+        return {**post.to_dict(detail=True), 'is_liked': liked}, 200
     
     @jwt_required()
     @api.expect(post_create_model)
@@ -218,33 +237,28 @@ class ForumPostDetail(Resource):
     @api.response(404, '帖子不存在')
     def put(self, post_id):
         """更新帖子"""
-        user = get_current_user()
-        post = ForumPost.query.get_or_404(post_id)
+        user = active_user()
+        post = visible_post(post_id)
         
         # Check permission
         if post.user_id != user.id and user.role != 'admin':
-            return {'message': '无权限修改此帖子'}, 403
-        
-        data = request.get_json()
-        title = data.get('title', '').strip()
-        content = data.get('content', '').strip()
-        
-        if title:
-            post.title = title
-        if content:
-            post.content = content
-        
-        post.updated_at = datetime.utcnow()
-        
-        try:
-            db.session.commit()
-            return {
-                'message': '更新成功',
-                'post': post.to_dict(detail=True)
-            }, 200
-        except Exception as e:
-            db.session.rollback()
-            return {'message': f'更新失败: {str(e)}'}, 500
+            abort(403, '无权限修改此帖子')
+
+        data = request_object()
+        if not {'title', 'content'}.intersection(data):
+            abort(400, '请提供标题或内容')
+        changes = {}
+        for field, limit in (('title', 200), ('content', 10000)):
+            if field not in data:
+                continue
+            value = data[field]
+            if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+                abort(400, '标题或内容的长度无效')
+            changes[field] = value.strip()
+        for field, value in changes.items():
+            setattr(post, field, value)
+        db.session.commit()
+        return {'message': '更新成功', 'post': post.to_dict(detail=True)}, 200
     
     @jwt_required()
     @api.response(200, '删除成功', operation_response)
@@ -252,8 +266,8 @@ class ForumPostDetail(Resource):
     @api.response(404, '帖子不存在')
     def delete(self, post_id):
         """删除帖子"""
-        user = get_current_user()
-        post = ForumPost.query.get_or_404(post_id)
+        user = active_user()
+        post = visible_post(post_id)
         
         # Check permission
         if post.user_id != user.id and user.role != 'admin':
@@ -262,12 +276,8 @@ class ForumPostDetail(Resource):
         # Soft delete
         post.status = 0
         
-        try:
-            db.session.commit()
-            return {'message': '删除成功'}, 200
-        except Exception as e:
-            db.session.rollback()
-            return {'message': f'删除失败: {str(e)}'}, 500
+        db.session.commit()
+        return {'message': '删除成功'}, 200
 
 
 @api.route('/posts/<int:post_id>/replies')
@@ -278,49 +288,35 @@ class ForumPostReplies(Resource):
     @api.response(404, '帖子不存在')
     def get(self, post_id):
         """获取帖子回复列表"""
-        post = ForumPost.query.get_or_404(post_id)
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
-        
-        # Get replies
-        replies_query = ForumReply.query.filter_by(
-            post_id=post_id,
-            status=1
-        ).order_by(asc(ForumReply.created_at))
-        
-        pagination = replies_query.paginate(page=page, per_page=per_page, error_out=False)
-        
-        return {
-            'replies': [reply.to_dict() for reply in pagination.items],
-            'total': pagination.total,
-            'page': pagination.page,
-            'per_page': pagination.per_page,
-            'pages': pagination.pages
-        }, 200
+        visible_post(post_id)
+        query = ForumReply.query.filter_by(post_id=post_id, status=1).options(
+            joinedload(ForumReply.user), joinedload(ForumReply.reply_to).joinedload(ForumReply.user),
+        )
+        return paginate(query.order_by(ForumReply.created_at, ForumReply.id), 'replies')
     
     @jwt_required()
-    @api.expect(reply_create_model)
+    @api.expect(reply_create_model, validate=True)
     @api.marshal_with(reply_create_response, code=201)
     @api.response(201, '回复成功', reply_create_response)
     @api.response(400, '参数错误')
     @api.response(404, '帖子不存在')
     def post(self, post_id):
         """回复帖子"""
-        user = get_current_user()
-        post = ForumPost.query.get_or_404(post_id)
+        user = active_user()
+        visible_post(post_id)
         
-        data = request.get_json()
+        data = request_object()
         content = data.get('content', '').strip()
         reply_to_id = data.get('reply_to_id')
         
         if not content:
-            return {'message': '回复内容不能为空'}, 400
+            abort(400, '回复内容不能为空')
         
         # Check if replying to another reply
-        if reply_to_id:
-            reply_to = ForumReply.query.get(reply_to_id)
-            if not reply_to or reply_to.post_id != post_id:
-                return {'message': '回复目标不存在'}, 404
+        if reply_to_id is not None:
+            reply_to = ForumReply.query.filter_by(id=reply_to_id, post_id=post_id, status=1).first()
+            if not reply_to:
+                abort(404, '回复目标不存在')
         
         # Create reply
         reply = ForumReply(
@@ -332,19 +328,10 @@ class ForumPostReplies(Resource):
             status=1
         )
         
-        # Update post reply count
-        post.reply_count += 1
-        
-        try:
-            db.session.add(reply)
-            db.session.commit()
-            return {
-                'message': '回复成功',
-                'reply': reply.to_dict()
-            }, 201
-        except Exception as e:
-            db.session.rollback()
-            return {'message': f'回复失败: {str(e)}'}, 500
+        db.session.add(reply)
+        increment(ForumPost, ForumPost.reply_count, post_id, 1)
+        db.session.commit()
+        return {'message': '回复成功', 'reply': reply.to_dict()}, 201
 
 
 @api.route('/posts/<int:post_id>/like')
@@ -355,34 +342,9 @@ class ForumPostLikeEndpoint(Resource):
     @api.response(404, '帖子不存在')
     def post(self, post_id):
         """点赞帖子"""
-        user = get_current_user()
-        post = ForumPost.query.get_or_404(post_id)
-        
-        # Check if already liked
-        existing = ForumPostLike.query.filter_by(
-            user_id=user.id,
-            post_id=post_id
-        ).first()
-        
-        if existing:
-            return {'message': '已经点赞过了'}, 400
-        
-        # Create like
-        like = ForumPostLike(
-            user_id=user.id,
-            post_id=post_id
-        )
-        
-        # Update like count
-        post.like_count += 1
-        
-        try:
-            db.session.add(like)
-            db.session.commit()
-            return {'message': '点赞成功'}, 200
-        except Exception as e:
-            db.session.rollback()
-            return {'message': f'点赞失败: {str(e)}'}, 500
+        user = active_user()
+        visible_post(post_id)
+        return create_like(user.id, ForumPost, post_id, 'post_id')
     
     @jwt_required()
     @api.response(200, '取消点赞成功', operation_response)
@@ -390,28 +352,14 @@ class ForumPostLikeEndpoint(Resource):
     @api.response(404, '帖子不存在')
     def delete(self, post_id):
         """取消点赞帖子"""
-        user = get_current_user()
-        post = ForumPost.query.get_or_404(post_id)
-        
-        # Find like
-        like = ForumPostLike.query.filter_by(
-            user_id=user.id,
-            post_id=post_id
-        ).first()
-        
-        if not like:
-            return {'message': '未点赞过'}, 400
-        
-        # Update like count
-        post.like_count = max(0, post.like_count - 1)
-        
-        try:
-            db.session.delete(like)
-            db.session.commit()
-            return {'message': '取消点赞成功'}, 200
-        except Exception as e:
-            db.session.rollback()
-            return {'message': f'取消点赞失败: {str(e)}'}, 500
+        user = active_user()
+        visible_post(post_id)
+        count = ForumPostLike.query.filter_by(user_id=user.id, post_id=post_id).delete()
+        if not count:
+            abort(400, '未点赞过')
+        increment(ForumPost, ForumPost.like_count, post_id, -1)
+        db.session.commit()
+        return {'message': '取消点赞成功'}, 200
 
 
 @api.route('/replies/<int:reply_id>/like')
@@ -422,34 +370,11 @@ class ForumReplyLike(Resource):
     @api.response(404, '回复不存在')
     def post(self, reply_id):
         """点赞回复"""
-        user = get_current_user()
-        reply = ForumReply.query.get_or_404(reply_id)
-        
-        # Check if already liked
-        existing = ForumPostLike.query.filter_by(
-            user_id=user.id,
-            reply_id=reply_id
-        ).first()
-        
-        if existing:
-            return {'message': '已经点赞过了'}, 400
-        
-        # Create like
-        like = ForumPostLike(
-            user_id=user.id,
-            reply_id=reply_id
-        )
-        
-        # Update like count
-        reply.like_count += 1
-        
-        try:
-            db.session.add(like)
-            db.session.commit()
-            return {'message': '点赞成功'}, 200
-        except Exception as e:
-            db.session.rollback()
-            return {'message': f'点赞失败: {str(e)}'}, 500
+        user = active_user()
+        ForumReply.query.join(ForumPost).filter(
+            ForumReply.id == reply_id, ForumReply.status == 1, ForumPost.status == 1,
+        ).first_or_404()
+        return create_like(user.id, ForumReply, reply_id, 'reply_id')
 
 
 @api.route('/my-posts')
@@ -460,21 +385,6 @@ class MyForumPosts(Resource):
     @api.response(200, '获取成功', post_list_response)
     def get(self):
         """获取我的帖子"""
-        user = get_current_user()
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
-        
-        query = ForumPost.query.filter_by(
-            user_id=user.id,
-            status=1
-        ).order_by(desc(ForumPost.created_at))
-        
-        pagination = query.paginate(page=page, per_page=per_page, error_out=False)
-        
-        return {
-            'posts': [post.to_dict() for post in pagination.items],
-            'total': pagination.total,
-            'page': pagination.page,
-            'per_page': pagination.per_page,
-            'pages': pagination.pages
-        }, 200
+        user = active_user()
+        query = ForumPost.query.filter_by(user_id=user.id, status=1)
+        return paginate(query.order_by(ForumPost.created_at.desc(), ForumPost.id.desc()), 'posts')

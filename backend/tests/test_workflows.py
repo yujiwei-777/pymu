@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import create_app, db
-from app.models import Category, Item, User, UserRating
+from app.models import Category, ForumPost, Item, User, UserRating
 from app.services.recommend_service import RecommendationService
 from app.services.separation import SeparationQueue
 from flask_jwt_extended import create_access_token
@@ -76,6 +76,78 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(warm.get_json()['total'], 6)
         self.assertEqual(len(warm.get_json()['recommendations']), 2)
         self.assertEqual(len(RecommendationService.find_similar_items(items[0].id)), 5)
+
+    def test_forum_moderation_and_interactions(self):
+        endpoint = '/api/forum/posts'
+        headers = self.token()
+
+        def publish(title):
+            response = self.client.post(endpoint, json={'title': title, 'content': 'A discussion'}, headers=headers)
+            self.assertEqual(response.status_code, 201, response.get_json())
+            return response.get_json()['post']['id']
+
+        pinned = publish('Pinned')
+        recent = publish('Recent')
+        db.session.get(ForumPost, pinned).is_top = 1
+        db.session.commit()
+        post = f'{endpoint}/{pinned}'
+        self.assertEqual(self.client.post(f'{endpoint}/{recent}/like', headers=headers).status_code, 200)
+        for sort in ('latest', 'hot', 'replies'):
+            response = self.client.get(endpoint, query_string={'sort': sort, 'page': 0, 'per_page': 500})
+            listing = response.get_json()
+            self.assertEqual((listing['page'], listing['per_page']), (1, 100))
+            self.assertEqual([row['id'] for row in listing['posts']], [pinned, recent])
+
+        self.assertEqual(self.client.post(f'{post}/like', headers=headers).status_code, 200)
+        self.assertEqual(self.client.post(f'{post}/like', headers=headers).status_code, 400)
+        detail = self.client.get(post, headers=headers).get_json()
+        self.assertTrue(detail['is_liked'])
+        self.assertEqual(detail['like_count'], 1)
+        self.assertFalse(self.client.get(post).get_json()['is_liked'])
+
+        reply = self.client.post(f'{post}/replies', json={'content': 'First reply'}, headers=headers)
+        self.assertEqual(reply.status_code, 201, reply.get_json())
+        reply_id = reply.get_json()['reply']['id']
+        self.assertEqual(self.client.get(f'{post}/replies').get_json()['total'], 1)
+        self.assertEqual(self.client.get(post).get_json()['reply_count'], 1)
+        reply_like_path = f'/api/forum/replies/{reply_id}/like'
+        self.assertEqual(self.client.post(reply_like_path, headers=headers).status_code, 200)
+        self.assertEqual(self.client.post(reply_like_path, headers=headers).status_code, 400)
+        self.assertEqual(self.client.get(f'{post}/replies').get_json()['replies'][0]['like_count'], 1)
+        bad = self.client.post(f'{endpoint}/{recent}/replies', json={
+            'content': 'Wrong post', 'reply_to_id': reply_id,
+        }, headers=headers)
+        self.assertEqual(bad.status_code, 404)
+
+        self.assertEqual(self.client.delete(f'{post}/like', headers=headers).status_code, 200)
+        self.assertEqual(self.client.delete(f'{post}/like', headers=headers).status_code, 400)
+        detail = self.client.get(post, headers=headers).get_json()
+        self.assertFalse(detail['is_liked'])
+        self.assertEqual(detail['like_count'], 0)
+
+        self.assertEqual(self.client.delete(post, headers=headers).status_code, 200)
+        self.assertEqual(self.client.get(post).status_code, 404)
+        self.assertEqual(self.client.get(f'{post}/replies').status_code, 404)
+        self.assertEqual(self.client.post(f'{post}/like', headers=headers).status_code, 404)
+        reply_like = self.client.post(reply_like_path, headers=headers)
+        self.assertEqual(reply_like.status_code, 404)
+
+    def test_forum_validates_payload_and_disabled_accounts(self):
+        endpoint = '/api/forum/posts'
+        headers = self.token()
+        for payload in ({'title': None, 'content': 'ok'}, {'title': ' ', 'content': 'ok'},
+                        [{'title': 'Test', 'content': 'Content'}]):
+            response = self.client.post(endpoint, json=payload, headers=headers)
+            self.assertEqual(response.status_code, 400, response.get_json())
+        created = self.client.post(endpoint, json={'title': 'Original', 'content': 'Content'}, headers=headers)
+        post = f"{endpoint}/{created.get_json()['post']['id']}"
+        update = self.client.put(post, json={'title': 'Changed', 'content': None}, headers=headers)
+        self.assertEqual(update.status_code, 400)
+        self.assertEqual(self.client.get(post).get_json()['title'], 'Original')
+        self.user.status = 0
+        db.session.commit()
+        response = self.client.post(endpoint, json={'title': 'Test', 'content': 'Content'}, headers=headers)
+        self.assertEqual(response.status_code, 401)
 
     def test_local_media_upload(self):
         uploaded = self.client.post('/api/admin/upload', data={
