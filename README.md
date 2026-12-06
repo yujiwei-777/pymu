@@ -1,16 +1,36 @@
-# PyMu · 音乐推荐与音频分析系统
+# PyMu 音乐推荐与音频分析系统
 
-PyMu 是一个可在本地完整体验基础功能的音乐应用，包含曲库、在线播放、个性化推荐、评论收藏和管理后台。音频工具支持波形与频谱分析，也可接入曲风识别和人声分离模型。
+[![Verify](https://github.com/yujiwei-777/pymu/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/yujiwei-777/pymu/actions/workflows/verify.yml)
 
-**Python 3.12 · Flask / SQLAlchemy · Vue 3 / Pinia / Vite · SQLite / MySQL · NumPy / SoundFile**
+PyMu 是一套基于 Flask 和 Vue 3 的音乐应用。用户可以浏览曲库、在线播放、评分和收藏，系统结合历史交互生成个性化乐单。项目还提供社区、管理后台，以及音频波形和频谱预览。曲风识别、人声分离和 AI 自博弈可按需配置。
 
-[快速体验](#快速体验) · [系统架构](#系统架构) · [工程改进](#工程改进) · [测试与验证](#测试与验证)
+项目起源于寒假实习小组作业。本仓库记录后续的架构重构、功能修复和自动化验证，提供三首可在本地生成的合成曲目，方便复现演示。
 
-## 快速体验
+[功能概览](#功能概览) · [快速开始](#快速开始) · [系统架构](#系统架构) · [API 示例](#api-示例) · [配置与可选功能](#配置与可选功能) · [测试与 CI](#测试与-ci) · [常见问题](#常见问题)
 
-需要 Python 3.12 和 Node.js 22。以下命令在仓库根目录的 PowerShell 中执行。
+## 功能概览
+
+| 模块 | 功能 | 额外依赖 |
+| --- | --- | --- |
+| 曲库与播放器 | 按分类或关键词查找曲目、分页、播放、拖动进度和展开实时波形 | 无 |
+| 曲目互动与推荐 | 点赞、收藏、1–5 星评分、个性化乐单、热门曲目 | 无 |
+| 社区与管理 | 发帖、回复和点赞，后台管理曲目、分类、用户与社区内容 | 使用 CLI 创建管理员 |
+| 音频频谱预览 | 上传 WAV、MP3、FLAC 或 OGG，查看波形、FFT 频谱、采样率和时长 | 无 |
+| 曲风识别 | 上传音频，查看曲风预测和各类别分值。配置曲库后附带相似曲目 | PyTorch、librosa 和分类模型权重 |
+| 人声与伴奏分离 | 上传音频、排队处理、查看任务状态、试听分离结果 | 独立 worker、MDX23 运行环境和权重 |
+| AI 自博弈 | 接入兼容聊天接口，执行生成、评估和多轮迭代 | 外部模型服务 |
+| Android | 通过 uni-app WebView 访问用户端 | HBuilderX 和可访问的 PyMu 后端 |
+
+## 快速开始
+
+需要 Git、Python 3.12 和 Node.js 22（含 npm）。默认使用 SQLite 和本地文件存储，安装基础依赖即可体验曲库、社区和频谱预览。
+
+### Windows PowerShell
 
 ```powershell
+git clone https://github.com/yujiwei-777/pymu.git
+Set-Location pymu
+
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r backend/requirements.txt
 
@@ -26,66 +46,169 @@ Set-Location backend
 ../.venv/Scripts/python.exe run.py
 ```
 
-在 macOS 或 Linux 上，从仓库根目录使用 `.venv/bin/python` 安装依赖。执行 `cd backend` 后，使用 `../.venv/bin/python` 运行 Flask 命令和 `run.py`。
+### macOS / Linux
 
-| 入口 | 用途 |
+```bash
+git clone https://github.com/yujiwei-777/pymu.git
+cd pymu
+
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+
+npm --prefix '前端/frontend-user' ci
+npm --prefix '前端/frontend-user' run build
+npm --prefix '前端/frontend-admin' ci
+npm --prefix '前端/frontend-admin' run build
+
+cd backend
+../.venv/bin/python -m flask --app run init-db
+../.venv/bin/python -m flask --app run seed-db
+../.venv/bin/python -m flask --app run seed-demo
+../.venv/bin/python run.py
+```
+
+| 入口 | 地址 |
 | --- | --- |
-| [用户端](http://127.0.0.1:5000/) | 首页展示三首脚本合成的演示曲目。注册后可打开曲目详情、试听、评分和收藏 |
-| [管理端](http://127.0.0.1:5000/static/admin/index.html) | 查看统计、管理曲库和社区内容。另开终端，在 `backend/` 下执行 `../.venv/Scripts/python.exe -m flask --app run create-admin admin admin@example.com` 设置账号密码 |
-| [Swagger](http://127.0.0.1:5000/api/docs) | 查看 API 并试发请求 |
+| 用户端 | [127.0.0.1:5000](http://127.0.0.1:5000/) |
+| 管理端 | [127.0.0.1:5000/static/admin/index.html](http://127.0.0.1:5000/static/admin/index.html) |
+| Swagger API 文档 | [127.0.0.1:5000/api/docs](http://127.0.0.1:5000/api/docs) |
+| 服务健康检查 | [127.0.0.1:5000/api/health](http://127.0.0.1:5000/api/health) |
 
-演示只需要本地 SQLite 和生成的 WAV 文件。在用户端的音频分析工具里，可上传 `backend/app/static/uploads/` 中的演示 WAV 查看波形和频谱。
+### 演示路线
+
+1. 打开用户端并注册。进入曲库，打开《夜航》《街角回声》或《日出之前》，试听并展开播放器波形。
+2. 给一首曲目评分或收藏，查看「为你推荐」和「我的收藏」。取消收藏后，「我的收藏」会移除该曲目。
+3. 打开「AI音频分析」页面的频谱分析功能，上传 `backend/app/static/uploads/pymu-demo-night.wav`，查看波形、频谱和音频元数据。
+4. 如需体验后台，在另一终端进入 `backend/`，执行下方命令创建管理员。命令会交互提示设置密码，至少 8 个字符。
+
+```powershell
+../.venv/Scripts/python.exe -m flask --app run create-admin admin admin@example.com
+```
+
+macOS / Linux 使用 `../.venv/bin/python`。`seed-demo` 可重复执行，同一批曲目只写入一次。可在管理后台添加自己的曲目和封面。
 
 ## 系统架构
 
 ```mermaid
 flowchart LR
-    User["Vue 用户端 / Android WebView"] --> API["Flask REST API"]
+    Android["Android WebView"] --> User["Vue 用户端"]
+    User --> API["Flask REST API"]
     Admin["Vue 管理端"] --> API
-    API --> Catalog["曲库、社区、账号与推荐"]
-    Catalog --> DB[("SQLite / MySQL")]
-    API --> Media["本地媒体 / 可选 MinIO"]
-    API --> Preview["波形与 FFT 频谱"]
+    API --> Catalog["曲库、社区与账号"]
+    API --> Recs["协同过滤"]
+    Catalog --> DB[("SQLite 或 MySQL")]
+    Recs --> DB
+    API --> Media["本地文件或 MinIO"]
+    API --> Preview["SoundFile 与 NumPy FFT"]
     API --> Queue[("SQLite 分离任务队列")]
-    Worker["独立分离进程"] --> Queue
+    Worker["分离 worker"] --> Queue
     Worker --> MDX["MDX23 推理子进程"]
-    API --> Results["每个任务的音频结果目录"]
-    MDX --> Results
+    MDX --> Results["任务结果目录"]
+    Results --> API
 ```
 
-| 代码入口 | 职责 |
+| 目录 | 职责 |
 | --- | --- |
-| [应用工厂](backend/app/__init__.py) · [CLI](backend/app/cli.py) | 装配配置、数据库、鉴权与 API。提供初始化、演示和后台任务命令 |
-| [HTTP 接口](backend/app/api/) · [数据模型](backend/app/models/) | 请求校验、响应格式与数据库实体 |
-| [推荐服务](backend/app/services/recommend_service.py) | 聚合行为和显式评分，按物品余弦相似度预测兴趣。无交互记录时回退到热门曲目 |
-| [分离任务](backend/app/services/separation.py) | 持久化排队、原子领取、任务超时与结果目录隔离 |
-| [用户端](前端/frontend-user/) · [管理端](前端/frontend-admin/) · [安卓端](安卓端/) | 面向听众和管理员的界面，安卓端通过 WebView 复用用户端 |
+| [backend/app/api](backend/app/api/) | HTTP 路由、请求校验和 Swagger 接口文档 |
+| [backend/app/models](backend/app/models/) | SQLAlchemy 模型和实体关系 |
+| [backend/app/services](backend/app/services/) | 曲目互动、推荐、分离任务和演示数据 |
+| [backend/app/nn](backend/app/nn/) · [模型](模型/) | 曲风推理、GTZAN 数据加载和训练脚本 |
+| [前端/frontend-user](前端/frontend-user/) · [前端/frontend-admin](前端/frontend-admin/) | Vue 3、Pinia、Vue Router 和 Element Plus |
+| [安卓端](安卓端/) | uni-app WebView |
 
-## 工程改进
+### 关键实现
 
-项目起源于寒假实习小组作业，本仓库记录后续维护和架构重构。
+- **推荐策略**。浏览和评论来自行为记录，点赞和收藏以当前状态为准，显式评分覆盖同一用户对该曲目的隐式分值。系统使用物品余弦相似度，为有共同反馈的未互动曲目打分。样本稀疏时按热度补位，已互动曲目排在后面。没有历史反馈时直接返回热门曲目。[推荐服务](backend/app/services/recommend_service.py)
+- **播放与频谱**。全局播放器跨页面保留播放状态。播放器展开时用 Web Audio 绘制实时波形。上传分析只解码前 2,048 个采样点，完整时长从音频元数据读取。[播放器](前端/frontend-user/src/components/PlayerBar.vue) · [频谱接口](backend/app/api/audio_analyzer.py)
+- **分离流程**。上传后返回 `job_id`，提交后状态从 `idle` 进入 `queued`。独立 worker 原子领取队列中的任务，进入 `running`，最终标记为 `finished` 或 `failed`。Web 进程重启后仍能读取任务状态。每个任务使用独立目录保存输入和输出。[分离服务](backend/app/services/separation.py)
 
-- **缩小运行依赖**。基础服务使用 SQLite、本地文件和 SoundFile。模型、对象存储和外部 AI 服务按需接入。
-- **把长任务移出 Web 进程**。分离接口记录任务，独立进程通过 SQLite 原子领取。上传和结果按任务隔离，Web 重启后可以继续查询已保存的状态。
-- **减少无效工作**。曲库查询预加载分类并加上稳定分页顺序。播放器复用 AudioContext，收起后停止绘制。频谱预览只解码绘图需要的前 2,048 个采样点。
-- **让演示可复现**。CLI 生成三首可播放的样例，回归测试验证登录续期、推荐分页、音频访问和任务生命周期。GitHub Actions 构建两套 Vue 应用并运行后端测试。
+## API 示例
 
-## 可选能力
+以下命令使用 Bash 语法，从仓库根目录执行。先完成演示数据初始化并保持后端运行。
 
-将 [配置示例](backend/.env.example) 复制为 `backend/.env` 后填写所需变量。设置固定的随机 `SECRET_KEY` 和 `JWT_SECRET_KEY` 可保留重启前的会话和 JWT。
+```bash
+curl -fsS http://127.0.0.1:5000/api/health
+curl -fsS 'http://127.0.0.1:5000/api/items?page=1&per_page=10'
 
-| 能力 | 配置与运行 |
+curl -fsS -F 'file=@backend/app/static/uploads/pymu-demo-night.wav' \
+  http://127.0.0.1:5000/api/audio-analyzer/upload
+```
+
+频谱接口返回 `success`、`wave_data`、`spec_data`、`sample_rate`、`channels` 和 `duration`。请同时检查 HTTP 状态与响应中的 `success`。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| POST | `/api/auth/register` · `/api/auth/login` | 注册、登录并获取访问令牌和刷新令牌 |
+| POST | `/api/auth/refresh` | 携带刷新令牌获取新的访问令牌 |
+| GET | `/api/items/<id>` | 查询曲目、媒体地址和当前账户的互动状态 |
+| POST | `/api/items/<id>/rate` | 提交 JSON `{"rating": 5}` |
+| GET | `/api/user/collections` · `/api/recommend/personalized` | 获取收藏列表和个性化乐单 |
+| POST | `/api/music-nn/upload-analyze` | 以表单字段 `audio_file` 上传音频并识别曲风 |
+| POST | `/api/audio-separate/upload` · `/api/audio-separate/separate` | 以表单字段 `audio` 上传，随后通过 `job_id` 提交 |
+| GET | `/api/audio-separate/status` · `/api/audio-separate/download` | 通过 `job_id` 查状态，完成后获取播放链接 |
+
+受保护接口使用 `Authorization: Bearer <access_token>`。续期接口在同一请求头中使用 `refresh_token`。完整请求和响应定义见本地 Swagger。
+
+## 配置与可选功能
+
+后端从 `backend/.env` 读取配置，默认值和可填字段见 [配置示例](backend/.env.example)。指定本地路径时可使用绝对路径，方便 Web 与 worker 从不同终端启动。
+
+| 变量 | 默认或用途 |
 | --- | --- |
-| MySQL / MinIO | 先创建使用 `utf8mb4` 的业务数据库，填写 `DB_*` 并执行 `init-db`。配置 `MINIO_*` 后，后台上传写入对象存储 |
-| 曲风识别 | 安装 [模型依赖](backend/requirements-model.txt)，把合法取得的 `best_model_cuda.pth` 放入 `backend/app/nn/`。试听和推荐 GTZAN 曲目还需同目录的 `features_30_sec_final.csv` 和 `GTZAN/genres_original/` |
-| 人声分离 | 安装 FFmpeg，在独立 Python 环境安装 [MDX23 依赖](backend/app/MDX23-v2-2.5-barbara/requirements.txt)、适配设备的 ONNX Runtime 和模型权重。设置 `MDX_PYTHON`，必要时添加 `MDX_CPU=true`，再在 `backend/` 下执行 `../.venv/Scripts/python.exe -m flask --app run separation-worker` |
-| AI 自博弈 | 设置 `AI_BASE_URL` 及服务端凭据，接入 Open WebUI 或兼容聊天接口 |
-| Android / 模型训练 | 用 HBuilderX 打开 [安卓端](安卓端/)。模拟器默认访问宿主机 `10.0.2.2:5000`。训练脚本和依赖位于 [模型目录](模型/) |
+| `FLASK_HOST`、`FLASK_PORT` | `127.0.0.1`、`5000` |
+| `DATABASE_URL`、`DB_*` | 优先读取 `DATABASE_URL`，其次按 `DB_HOST` 等配置连接 MySQL，默认使用 `backend/pymu.sqlite3` |
+| `UPLOAD_FOLDER` | 默认 `backend/app/static/uploads/`，存放本地上传文件和生成的演示音频 |
+| `SECRET_KEY`、`JWT_SECRET_KEY` | 固定随机值可让服务重启后继续使用原浏览器会话和 JWT |
+| `MINIO_ENDPOINT`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY`、`MINIO_PUBLIC_BASE` | 配置后台媒体上传的对象存储，以及浏览器可访问的媒体地址 |
+| `SEPARATION_ROOT`、`MDX_PYTHON`、`MDX_CPU`、`MDX_TIMEOUT` | 任务目录、推理 Python、CPU 模式和超时秒数，默认超时 `1800` 秒 |
 
-分离任务按单机部署设计，Web 与分离进程需共用 `SEPARATION_ROOT`，默认在 `backend/instance/separation/`。分离进程逐个领取任务，定期清理过期记录和文件。完整推理需要额外模型和运行环境。上游说明见 [MVSep-MDX23 组件文档](backend/app/MDX23-v2-2.5-barbara/README.md)。
+切换到 MySQL 前，先创建使用 `utf8mb4` 的数据库，配置连接参数，再对该数据库运行 `init-db` 和所需的初始化命令。
 
-## 测试与验证
+### 曲风识别
 
-在 `backend/` 下运行 `../.venv/Scripts/python.exe -m unittest discover -s tests -v`。分离任务测试用模拟推理验证排队、重启恢复、失败处理和结果播放。真实模型的音质、性能与 GPU 兼容性须在目标环境评估。
+在仓库根目录执行 `.venv/Scripts/python.exe -m pip install -r backend/requirements-model.txt`，macOS / Linux 使用 `.venv/bin/python`。将有权使用的权重放到 `backend/app/nn/best_model_cuda.pth`，也可通过 `MUSIC_MODEL_PATH` 指定路径。若需要试听和推荐 GTZAN 曲目，还需提供 `features_30_sec_final.csv` 和 `GTZAN/genres_original/`。对应路径可通过 `MUSIC_ANNOTATIONS` 和 `MUSIC_AUDIO_DIR` 配置。
 
-仓库仅包含源码和可生成的演示数据。原始数据库、媒体、训练集、模型权重和服务凭据由各运行环境单独管理。
+### 人声与伴奏分离
+
+1. 安装 FFmpeg，在独立 Python 环境安装 [MDX23 依赖](backend/app/MDX23-v2-2.5-barbara/requirements.txt)，并按设备选择 `onnxruntime` 或 `onnxruntime-gpu`。
+2. 按上游要求配置权重。`MDX_PYTHON` 指向独立环境的 Python 可执行文件，CPU 推理可设 `MDX_CPU=true`。
+3. 保持 Web 服务运行，在另一终端进入 `backend/` 并启动 worker。
+
+```powershell
+../.venv/Scripts/python.exe -m flask --app run separation-worker
+```
+
+macOS / Linux 使用 `../.venv/bin/python`。Web 与 worker 必须共用 `SEPARATION_ROOT`，默认是 `backend/instance/separation/`。该队列按单机设计，一次执行一个任务。CLI 加 `--once` 可处理至多一个排队任务后退出。模型文件、来源和运行条件见 [MVSep-MDX23 说明](backend/app/MDX23-v2-2.5-barbara/README.md)。
+
+### AI 自博弈与 Android
+
+AI 自博弈通过 `AI_BASE_URL` 连接 Open WebUI 或兼容的聊天接口。按服务要求设置 `AI_JWT_TOKEN` 或 `AI_API_KEY`，具体模型可用 `DEEPSEEK_MODEL`、`KIMI_MODEL` 和 `DOUBAO_MODEL` 指定。
+
+Android 端用 HBuilderX 打开 [安卓端](安卓端/)。模拟器默认通过 `10.0.2.2:5000` 访问开发机。真机联调时，把 [WebView 地址](安卓端/config.js) 指向可达的后端，并根据网络环境设置 `FLASK_HOST`。
+
+## 测试与 CI
+
+在 `backend/` 目录运行后端测试。
+
+```powershell
+../.venv/Scripts/python.exe -m unittest discover -s tests -v
+```
+
+CI 在 Linux 上执行后端测试，并使用 `npm ci` 分别安装和构建两套前端。测试覆盖登录续期、曲库搜索与分页、点赞收藏和评分、推荐补位、社区、媒体读取、音频频谱以及分离队列状态流转。分离队列测试使用模拟推理，实际模型的耗时、输出质量和 GPU 兼容性需要在目标环境测量。[CI 运行记录](https://github.com/yujiwei-777/pymu/actions/workflows/verify.yml)
+
+## 常见问题
+
+| 现象 | 检查方式 |
+| --- | --- |
+| 访问首页跳到了 Swagger | 确认用户端已执行 `npm run build`，且 `backend/app/static/user/index.html` 已生成 |
+| 管理端无法登录 | 用 `create-admin` 建立管理员账号，并确认命令与 Web 服务使用同一个业务数据库 |
+| 首页没有演示曲目 | 在正在使用的数据库上执行 `init-db`、`seed-db` 和 `seed-demo`，检查 `UPLOAD_FOLDER` 中是否生成 WAV |
+| 后端启动时提示端口已用 | 修改 `backend/.env` 中的 `FLASK_PORT`。若使用 Vite 开发服务器，同时配置 `VITE_BACKEND_URL` |
+| 分离任务一直排队 | 确认 worker 正在运行，且两个进程共用 `SEPARATION_ROOT` |
+| 分离失败 | 查看任务目录中的 `worker.log`，检查推理解释器、FFmpeg、依赖和模型权重 |
+
+开发前端时，分别在两个前端目录运行 `npm run dev`，默认端口为 `5001` 和 `5002`。Vite 将 `/api` 和 `/static` 请求代理到 Flask。后端地址有变化时，在对应前端目录的 `.env.local` 中设置 `VITE_BACKEND_URL`。
+
+## 来源与许可
+
+仓库包含项目源码和演示数据生成脚本。原始数据库、媒体、训练集、模型权重和服务凭据由各运行环境独立管理。仓库根目录目前未声明统一许可证。第三方组件及模型遵循其上游条款，来源见 [MVSep-MDX23 组件文档](backend/app/MDX23-v2-2.5-barbara/README.md)。
