@@ -1,7 +1,7 @@
 from flask import request
 from flask_restx import Namespace, Resource, fields, reqparse
-from flask_jwt_extended import jwt_required, get_jwt_identity
-from sqlalchemy import func, desc, asc, and_, or_
+from flask_jwt_extended import jwt_required
+from sqlalchemy import asc, desc
 from sqlalchemy.orm import joinedload
 from datetime import datetime, timedelta
 from app import db
@@ -9,6 +9,7 @@ from app.models.item import Item, Category
 from app.models.behavior import UserBehavior, UserLike, UserCollection, UserRating
 from app.models.system import Banner
 from app.models.comment import Comment
+from app.services.item_interactions import save_rating, update_reaction
 from app.utils.decorators import get_current_user
 
 api = Namespace('items', description='物品相关接口')
@@ -471,144 +472,32 @@ class ItemView(Resource):
 class ItemLike(Resource):
     @jwt_required()
     @api.marshal_with(like_response)
-    @api.response(200, '点赞成功', like_response)
-    @api.response(400, '已经点赞过了')
-    @api.response(404, '物品不存在')
     def post(self, item_id):
-        """点赞"""
-        user = get_current_user()
-        item = Item.query.get(item_id)
-        
-        if not item or item.status == 0:
-            return {'message': '物品不存在'}, 404
-        
-        # Check if already liked
-        existing = UserLike.query.filter_by(
-            user_id=user.id, item_id=item_id
-        ).first()
-        
-        if existing:
-            return {'message': '已经点赞过了'}, 400
-        
-        # Add like
-        like = UserLike(user_id=user.id, item_id=item_id)
-        behavior = UserBehavior(
-            user_id=user.id,
-            item_id=item_id,
-            behavior_type='like'
-        )
-        
-        item.like_count += 1
-        item.update_hot_score()
-        
-        db.session.add(like)
-        db.session.add(behavior)
-        db.session.commit()
-        
-        return {'message': '点赞成功', 'like_count': item.like_count}, 200
+        return update_reaction(item_id, UserLike, 'like_count', True)
 
 
 @api.route('/<int:item_id>/unlike')
 class ItemUnlike(Resource):
     @jwt_required()
     @api.marshal_with(like_response)
-    @api.response(200, '取消成功', like_response)
-    @api.response(400, '还没有点赞')
-    @api.response(404, '物品不存在')
     def delete(self, item_id):
-        """取消点赞"""
-        user = get_current_user()
-        item = Item.query.get(item_id)
-        
-        if not item:
-            return {'message': '物品不存在'}, 404
-        
-        like = UserLike.query.filter_by(
-            user_id=user.id, item_id=item_id
-        ).first()
-        
-        if not like:
-            return {'message': '还没有点赞'}, 400
-        
-        item.like_count = max(0, item.like_count - 1)
-        item.update_hot_score()
-        
-        db.session.delete(like)
-        db.session.commit()
-        
-        return {'message': '取消点赞成功', 'like_count': item.like_count}, 200
+        return update_reaction(item_id, UserLike, 'like_count', False)
 
 
 @api.route('/<int:item_id>/collect')
 class ItemCollect(Resource):
     @jwt_required()
     @api.marshal_with(collect_response)
-    @api.response(200, '收藏成功', collect_response)
-    @api.response(400, '已经收藏过了')
-    @api.response(404, '物品不存在')
     def post(self, item_id):
-        """收藏"""
-        user = get_current_user()
-        item = Item.query.get(item_id)
-        
-        if not item or item.status == 0:
-            return {'message': '物品不存在'}, 404
-        
-        # Check if already collected
-        existing = UserCollection.query.filter_by(
-            user_id=user.id, item_id=item_id
-        ).first()
-        
-        if existing:
-            return {'message': '已经收藏过了'}, 400
-        
-        # Add collection
-        collection = UserCollection(user_id=user.id, item_id=item_id)
-        behavior = UserBehavior(
-            user_id=user.id,
-            item_id=item_id,
-            behavior_type='collect'
-        )
-        
-        item.collect_count += 1
-        item.update_hot_score()
-        
-        db.session.add(collection)
-        db.session.add(behavior)
-        db.session.commit()
-        
-        return {'message': '收藏成功', 'collect_count': item.collect_count}, 200
+        return update_reaction(item_id, UserCollection, 'collect_count', True)
 
 
 @api.route('/<int:item_id>/uncollect')
 class ItemUncollect(Resource):
     @jwt_required()
     @api.marshal_with(collect_response)
-    @api.response(200, '取消成功', collect_response)
-    @api.response(400, '还没有收藏')
-    @api.response(404, '物品不存在')
     def delete(self, item_id):
-        """取消收藏"""
-        user = get_current_user()
-        item = Item.query.get(item_id)
-        
-        if not item:
-            return {'message': '物品不存在'}, 404
-        
-        collection = UserCollection.query.filter_by(
-            user_id=user.id, item_id=item_id
-        ).first()
-        
-        if not collection:
-            return {'message': '还没有收藏'}, 400
-        
-        item.collect_count = max(0, item.collect_count - 1)
-        item.update_hot_score()
-        
-        db.session.delete(collection)
-        db.session.commit()
-        
-        return {'message': '取消收藏成功', 'collect_count': item.collect_count}, 200
+        return update_reaction(item_id, UserCollection, 'collect_count', False)
 
 
 @api.route('/<int:item_id>/rate')
@@ -616,57 +505,12 @@ class ItemRate(Resource):
     @jwt_required()
     @api.expect(rate_request_model)
     @api.marshal_with(rate_response)
-    @api.response(200, '评分成功', rate_response)
-    @api.response(400, '评分必须是1-5的整数')
-    @api.response(404, '物品不存在')
     def post(self, item_id):
-        """评分"""
-        user = get_current_user()
-        item = Item.query.get(item_id)
-        
-        if not item or item.status == 0:
-            return {'message': '物品不存在'}, 404
-        
-        data = request.get_json()
-        rating_value = data.get('rating', 0)
-        
-        if not isinstance(rating_value, int) or rating_value < 1 or rating_value > 5:
-            return {'message': '评分必须是1-5的整数'}, 400
-        
-        # Check if already rated
-        rating = UserRating.query.filter_by(
-            user_id=user.id, item_id=item_id
-        ).first()
-        
-        if rating:
-            # Update rating
-            rating.rating = rating_value
-        else:
-            # Add new rating
-            rating = UserRating(
-                user_id=user.id,
-                item_id=item_id,
-                rating=rating_value
-            )
-            db.session.add(rating)
-        
-        # Record behavior
-        behavior = UserBehavior(
-            user_id=user.id,
-            item_id=item_id,
-            behavior_type='rate',
-            rating=rating_value
-        )
-        db.session.add(behavior)
-        
-        # Update average rating
-        avg_rating = db.session.query(func.avg(UserRating.rating))\
-            .filter_by(item_id=item_id).scalar()
-        item.avg_rating = round(avg_rating, 2) if avg_rating else 0
-        
-        db.session.commit()
-        
-        return {'message': '评分成功', 'avg_rating': float(item.avg_rating)}, 200
+        payload = request.get_json(silent=True)
+        value = payload.get('rating') if isinstance(payload, dict) else None
+        if type(value) is not int or not 1 <= value <= 5:
+            api.abort(400, '评分必须是 1–5 的整数')
+        return save_rating(item_id, value)
 
 
 @api.route('/<int:item_id>/comments')

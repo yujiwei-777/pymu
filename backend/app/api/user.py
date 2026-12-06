@@ -2,9 +2,11 @@ import os
 from flask import request, current_app
 from flask_restx import Namespace, Resource, fields
 from flask_jwt_extended import jwt_required, get_jwt_identity
+from sqlalchemy.orm import contains_eager
 from app import db
 from app.models.user import User
 from app.models.behavior import UserCollection
+from app.models.item import Item
 from app.models.comment import Comment
 from app.models.forum import ForumPost
 from app.utils.validators import validate_email, validate_phone
@@ -182,12 +184,13 @@ class UserCollections(Resource):
         if not user:
             return {'message': '用户不存在'}, 404
         
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
-        
-        query = UserCollection.query.filter_by(user_id=user.id)\
-            .join(UserCollection.item)\
-            .order_by(UserCollection.created_at.desc())
+        page = max(1, request.args.get('page', 1, type=int))
+        per_page = min(100, max(1, request.args.get('per_page', 20, type=int)))
+
+        query = (UserCollection.query.filter_by(user_id=user.id)
+                 .join(UserCollection.item).filter(Item.status == 1)
+                 .options(contains_eager(UserCollection.item).joinedload(Item.category))
+                 .order_by(UserCollection.created_at.desc(), UserCollection.id.desc()))
         
         # 手动分页处理
         pagination = query.paginate(page=page, per_page=per_page, error_out=False)

@@ -7,10 +7,15 @@
         </template>
         <el-empty v-if="!user.isAuthed" description="请先登录以获取你的专属乐单" />
         <div v-else>
-          <div class="grid">
+          <el-skeleton v-if="personal.loading" :rows="4" animated />
+          <el-alert v-else-if="personal.error" title="个性化乐单加载失败" type="error" :closable="false">
+            <el-button text @click="loadPersonal">重试</el-button>
+          </el-alert>
+          <el-empty v-else-if="!personal.list.length" description="暂无推荐曲目" />
+          <div v-else class="grid">
             <movie-card v-for="m in personal.list" :key="m.id" :item="m" @click="$router.push(`/items/${m.id}`)" />
           </div>
-          <div style="display:flex;justify-content:center;margin:14px 0;">
+          <div v-if="personal.total > personal.per_page" style="display:flex;justify-content:center;margin:14px 0;">
             <el-pagination background layout="prev, pager, next" :total="personal.total" :page-size="personal.per_page" :current-page="personal.page" @current-change="(p)=>{personal.page=p; loadPersonal()}" />
           </div>
         </div>
@@ -21,7 +26,12 @@
             <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
           </el-select>
         </div>
-        <div class="grid">
+        <el-skeleton v-if="popular.loading" :rows="4" animated />
+        <el-alert v-else-if="popular.error" title="热门音乐加载失败" type="error" :closable="false">
+          <el-button text @click="loadPopular">重试</el-button>
+        </el-alert>
+        <el-empty v-else-if="!popular.list.length" description="当前分类暂无热门曲目" />
+        <div v-else class="grid">
           <movie-card v-for="m in popular.list" :key="m.id" :item="m" @click="$router.push(`/items/${m.id}`)" />
         </div>
       </el-tab-pane>
@@ -30,7 +40,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useUserStore } from '../store/user'
 import { getPersonalized, getPopular } from '../api/recommend'
 import { getCategories } from '../api/items'
@@ -38,23 +48,43 @@ import MovieCard from '../components/movie-card.vue'
 
 const user = useUserStore()
 const active = ref('personal')
-const personal = reactive({ list: [], page: 1, per_page: 20, total: 0 })
-const popular = reactive({ list: [], category_id: undefined })
+const personal = reactive({ list: [], page: 1, per_page: 20, total: 0, loading: false, error: false })
+const popular = reactive({ list: [], category_id: undefined, loading: false, error: false })
 const categories = ref([])
+const requests = new Map()
 
-async function loadPersonal() {
+function loadPersonal() {
   if (!user.isAuthed) return
-  const { data } = await getPersonalized({ page: personal.page, per_page: personal.per_page })
-  personal.list = data?.recommendations || []
-  personal.total = data?.total || 0
+  return loadRecommendations(personal, getPersonalized, { page: personal.page, per_page: personal.per_page }, 'recommendations')
 }
-async function loadPopular() {
-  const { data } = await getPopular({ category_id: popular.category_id, limit: 20 })
-  popular.list = data?.items || []
+function loadPopular() {
+  return loadRecommendations(popular, getPopular, { category_id: popular.category_id, limit: 20 }, 'items')
+}
+
+async function loadRecommendations(state, request, params, key) {
+  requests.get(state)?.abort()
+  const controller = new AbortController()
+  requests.set(state, controller)
+  state.loading = true
+  state.error = false
+  try {
+    const { data } = await request(params, { signal: controller.signal })
+    if (controller.signal.aborted) return
+    state.list = data[key]
+    if (state === personal) state.total = data.total
+  } catch {
+    if (!controller.signal.aborted) state.error = true
+  } finally {
+    if (!controller.signal.aborted) {
+      state.loading = false
+      requests.delete(state)
+    }
+  }
 }
 async function loadCategories() { try { const { data } = await getCategories(); categories.value = data?.categories || [] } catch {} }
 
 onMounted(() => { loadCategories(); loadPersonal(); loadPopular() })
+onUnmounted(() => requests.forEach(controller => controller.abort()))
 </script>
 
 <style scoped>

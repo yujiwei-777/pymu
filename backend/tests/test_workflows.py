@@ -77,6 +77,49 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(warm.get_json()['recommendations']), 2)
         self.assertEqual(len(RecommendationService.find_similar_items(items[0].id)), 5)
 
+    def test_track_interactions_and_recommendation_fallback(self):
+        first = Item(name='First track', category=self.category)
+        second = Item(name='Second track', category=self.category)
+        db.session.add_all([first, second])
+        db.session.commit()
+        headers = self.token()
+        path = f'/api/items/{first.id}'
+        for action, undo, flag, key, weight in (
+            ('like', 'unlike', 'is_liked', 'like_count', 3),
+            ('collect', 'uncollect', 'is_collected', 'collect_count', 4),
+        ):
+            for _ in range(2):
+                added = self.client.post(f'{path}/{action}', headers=headers)
+                self.assertEqual(added.status_code, 200, added.get_json())
+                self.assertEqual(added.get_json()[key], 1)
+            self.assertTrue(self.client.get(path, headers=headers).get_json()[flag])
+            self.assertEqual(RecommendationService.build_user_item_matrix()[self.user.id][first.id], weight)
+            recommendations = self.client.get('/api/recommend/personalized', headers=headers).get_json()
+            self.assertEqual([r['id'] for r in recommendations['recommendations']], [second.id, first.id])
+            self.assertEqual(recommendations['total'], 2)
+            for _ in range(2):
+                removed = self.client.delete(f'{path}/{undo}', headers=headers)
+                self.assertEqual(removed.status_code, 200, removed.get_json())
+                self.assertEqual(removed.get_json()[key], 0)
+            self.assertNotIn(first.id, RecommendationService.build_user_item_matrix()[self.user.id])
+
+        for value in (True, '5', 0, 6, 4.5, None):
+            result = self.client.post(f'{path}/rate', headers=headers, json={'rating': value})
+            self.assertEqual(result.status_code, 400, result.get_json())
+        for value in (2, 5, 5):
+            result = self.client.post(f'{path}/rate', headers=headers, json={'rating': value})
+            self.assertEqual(result.status_code, 200, result.get_json())
+            self.assertEqual(result.get_json()['avg_rating'], value)
+        self.assertEqual(self.client.get(path, headers=headers).get_json()['user_rating'], 5)
+
+        self.client.post(f'{path}/collect', headers=headers)
+        self.assertEqual(self.client.get('/api/user/collections', headers=headers).get_json()['total'], 1)
+        first.status = 0
+        db.session.commit()
+        self.assertEqual(self.client.get('/api/user/collections', headers=headers).get_json()['total'], 0)
+        self.assertEqual(self.client.post(f'{path}/like', headers=headers).status_code, 404)
+        self.assertEqual(self.client.delete(f'{path}/uncollect', headers=headers).status_code, 200)
+
     def test_forum_moderation_and_interactions(self):
         endpoint = '/api/forum/posts'
         headers = self.token()

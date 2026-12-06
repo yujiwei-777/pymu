@@ -6,10 +6,10 @@ from math import sqrt
 from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
-from app.models.behavior import UserBehavior, UserRating
+from app.models.behavior import UserBehavior, UserCollection, UserLike, UserRating
 from app.models.item import Item
 
-BEHAVIOR_WEIGHTS = {'view': 1.0, 'like': 3.0, 'collect': 4.0, 'comment': 2.5, 'rate': 5.0}
+BEHAVIOR_WEIGHTS = {'view': 1.0, 'comment': 2.5}
 
 
 class RecommendationService:
@@ -18,10 +18,17 @@ class RecommendationService:
         matrix = defaultdict(dict)
         behaviors = UserBehavior.query.with_entities(
             UserBehavior.user_id, UserBehavior.item_id, UserBehavior.behavior_type, func.count()
-        ).group_by(UserBehavior.user_id, UserBehavior.item_id, UserBehavior.behavior_type)
+        ).filter(UserBehavior.behavior_type.in_(BEHAVIOR_WEIGHTS)).group_by(
+            UserBehavior.user_id, UserBehavior.item_id, UserBehavior.behavior_type
+        )
         for user_id, item_id, behavior, count in behaviors.yield_per(1000):
             items = matrix[user_id]
-            items[item_id] = items.get(item_id, 0.0) + BEHAVIOR_WEIGHTS.get(behavior, 1.0) * count
+            items[item_id] = items.get(item_id, 0.0) + BEHAVIOR_WEIGHTS[behavior] * count
+
+        for model, weight in ((UserLike, 3.0), (UserCollection, 4.0)):
+            for user_id, item_id in model.query.with_entities(model.user_id, model.item_id).yield_per(1000):
+                items = matrix[user_id]
+                items[item_id] = items.get(item_id, 0.0) + weight
 
         ratings = UserRating.query.with_entities(UserRating.user_id, UserRating.item_id, UserRating.rating)
         for user_id, item_id, rating in ratings.yield_per(1000):
@@ -70,8 +77,13 @@ class RecommendationService:
     @classmethod
     def paginate_for_user(cls, user_id, page, per_page):
         query = Item.query.filter_by(status=1).options(joinedload(Item.category))
-        interacted = UserBehavior.query.filter_by(user_id=user_id).first()
-        if interacted is None and UserRating.query.filter_by(user_id=user_id).first() is None:
+        has_feedback = UserBehavior.query.filter(
+            UserBehavior.user_id == user_id, UserBehavior.behavior_type.in_(BEHAVIOR_WEIGHTS)
+        ).first() is not None or any(
+            model.query.filter_by(user_id=user_id).first() is not None
+            for model in (UserRating, UserLike, UserCollection)
+        )
+        if not has_feedback:
             popular = query.order_by(Item.hot_score.desc(), Item.id).paginate(
                 page=page, per_page=per_page, error_out=False
             )
@@ -80,13 +92,13 @@ class RecommendationService:
         matrix = cls.build_user_item_matrix()
         ratings = cls.item_ratings(matrix)
         history = matrix.get(user_id, {})
-        candidates = Item.query.with_entities(Item.id).filter(Item.status == 1)
+        candidates = query.with_entities(Item.id).order_by(Item.hot_score.desc(), Item.id).all()
         ranked = []
         for (item_id,) in candidates:
-            if item_id not in ratings:
+            if item_id not in ratings or item_id in history:
                 continue
             similarities = {
-                seen: 1.0 if seen == item_id else cls.calculate_cosine_similarity(ratings[item_id], ratings[seen])
+                seen: cls.calculate_cosine_similarity(ratings[item_id], ratings[seen])
                 for seen in history
             }
             score = cls.predict_user_item_score(user_id, item_id, matrix, {item_id: similarities})
@@ -94,6 +106,10 @@ class RecommendationService:
                 ranked.append((item_id, score))
 
         ranked.sort(key=lambda row: (-row[1], row[0]))
+        scored_ids = {item_id for item_id, _ in ranked}
+        ranked.extend((item_id, None) for (item_id,) in candidates
+                      if item_id not in scored_ids and item_id not in history)
+        ranked.extend((item_id, None) for (item_id,) in candidates if item_id in history)
         start = (page - 1) * per_page
         selected = ranked[start:start + per_page]
         if not selected:

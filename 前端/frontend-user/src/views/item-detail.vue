@@ -122,6 +122,7 @@ watch(id, async (itemId, _, onCleanup) => {
   onCleanup(() => controller.abort())
   loading.value = true
   item.value = null
+  op.value = { like: false, collect: false, rate: false }
   similar.value = []
   try {
     const { data } = await getItemDetail(itemId, options)
@@ -147,49 +148,53 @@ watch(id, async (itemId, _, onCleanup) => {
 }, { immediate: true })
 
 async function toggleLike() {
-  if (!item.value || !authed.value) return
-  op.value.like = true
-  try {
-    if (item.value.is_liked) { 
-      await unlikeItem(id.value)
-      item.value.is_liked = false
-      item.value.like_count = (item.value.like_count||1) - 1 
-    } else { 
-      await likeItem(id.value)
-      item.value.is_liked = true
-      item.value.like_count = (item.value.like_count||0) + 1 
-    }
-  } finally { 
-    op.value.like = false 
-  }
+  await toggleReaction('like', 'is_liked', 'like_count', likeItem, unlikeItem)
 }
 
 async function toggleCollect() {
-  if (!item.value || !authed.value) return
-  op.value.collect = true
+  await toggleReaction('collect', 'is_collected', 'collect_count', collectItem, uncollectItem)
+}
+
+async function toggleReaction(key, flag, count, enable, disable) {
+  const track = item.value
+  const pending = op.value
+  if (!track || !authed.value || pending[key]) return
+  const next = !track[flag]
+  pending[key] = true
   try {
-    if (item.value.is_collected) { 
-      await uncollectItem(id.value)
-      item.value.is_collected = false
-      item.value.collect_count = (item.value.collect_count||1) - 1 
-    } else { 
-      await collectItem(id.value)
-      item.value.is_collected = true
-      item.value.collect_count = (item.value.collect_count||0) + 1 
-    }
-  } finally { 
-    op.value.collect = false 
+    const { data } = await (next ? enable(track.id) : disable(track.id))
+    if (item.value !== track) return
+    track[flag] = next
+    track[count] = data[count]
+  } catch (error) {
+    if (item.value === track) ElMessage.error(error.response?.data?.message || '操作失败，请重试')
+  } finally {
+    pending[key] = false
   }
 }
 
 async function onRate(v) {
-  if (!authed.value) return
-  op.value.rate = true
+  const track = item.value
+  const pending = op.value
+  if (!track || !authed.value) return
+  if (pending.rate || v < 1 || v > 5) {
+    myRating.value = track.user_rating || 0
+    return
+  }
+  pending.rate = true
   try {
-    const { data } = await rateItem(id.value, v)
-    item.value.avg_rating = data?.avg_rating || item.value.avg_rating
-  } finally { 
-    op.value.rate = false 
+    const { data } = await rateItem(track.id, v)
+    if (item.value !== track) return
+    track.user_rating = v
+    myRating.value = v
+    track.avg_rating = data.avg_rating
+  } catch (error) {
+    if (item.value === track) {
+      myRating.value = track.user_rating || 0
+      ElMessage.error(error.response?.data?.message || '评分失败，请重试')
+    }
+  } finally {
+    pending.rate = false
   }
 }
 
