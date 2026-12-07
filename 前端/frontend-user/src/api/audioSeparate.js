@@ -20,8 +20,10 @@ async function handleResponse(promise) {
 export const uploadAudioFile = (payload) =>
   handleResponse(api.post('/audio-separate/upload', payload, { timeout: 60000 }))
 
-export const runAudioSeparate = (jobId) =>
-  handleResponse(api.post('/audio-separate/separate', null, { params: { job_id: jobId } }))
+export const runAudioSeparate = (jobId, { retry = false } = {}) =>
+  handleResponse(api.post('/audio-separate/separate', null, {
+    params: { job_id: jobId, retry: retry ? 1 : undefined }
+  }))
 
 export const getAudioSeparateStatus = (jobId, signal) =>
   handleResponse(api.get('/audio-separate/status', { params: { job_id: jobId }, signal }))

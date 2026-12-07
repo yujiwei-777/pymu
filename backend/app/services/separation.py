@@ -69,13 +69,33 @@ class SeparationQueue:
             raise
         return self.get(job_id)
 
-    def submit(self, job_id):
+    def submit(self, job_id, *, retry=False):
         with closing(self.connect()) as db, db:
-            db.execute("""
-                UPDATE jobs SET status = 'queued', updated = ?
-                WHERE id = ? AND status = 'idle'
-            """, (time(), job_id))
-        return self.get(job_id)
+            db.execute('BEGIN IMMEDIATE')
+            job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if job is None:
+                return None
+            if job['status'] == 'idle' or (retry and self.can_retry(job)):
+                db.execute("UPDATE jobs SET status = 'queued', updated = ? WHERE id = ?",
+                           (time(), job_id))
+                return db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            return job
+
+    def source_path(self, job):
+        return self.root / job['id'] / f"input{job['suffix']}"
+
+    def can_retry(self, job):
+        return job['status'] == 'failed' and self.source_path(job).is_file()
+
+    def queue_position(self, job):
+        if job['status'] != 'queued':
+            return None
+        with closing(self.connect()) as db:
+            ahead = db.execute("""
+                SELECT COUNT(*) FROM jobs WHERE status = 'queued'
+                  AND (updated < ? OR (updated = ? AND id < ?))
+            """, (job['updated'], job['updated'], job['id'])).fetchone()[0]
+        return ahead + 1
 
     def claim(self):
         with closing(self.connect()) as db, db:
@@ -139,7 +159,7 @@ class SeparationQueue:
         if job is None:
             return False
         job_id = job['id']
-        source = self.root / job_id / f"input{job['suffix']}"
+        source = self.source_path(job)
         target = self.output_dir(job_id)
         command = [
             self.interpreter, '-u', 'inference.py',
@@ -150,19 +170,24 @@ class SeparationQueue:
             command.append('--cpu')
         status = 'failed'
         try:
-            target.mkdir(exist_ok=True)
+            if target.exists():
+                shutil.rmtree(target)
+            target.mkdir()
             with (self.root / job_id / 'worker.log').open('wb') as log:
                 subprocess.run(command, cwd=MDX_DIR, stdout=log, stderr=subprocess.STDOUT,
                                env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
                                check=True, timeout=self.timeout)
             if self.outputs(job_id):
                 status = 'finished'
+            else:
+                logger.warning('MDX23 job %s produced no audio output', job_id)
         except (OSError, subprocess.SubprocessError):
             logger.exception('MDX23 task %s failed', job_id)
         finally:
             self.finish(job_id, status)
-            try:
-                source.unlink(missing_ok=True)
-            except OSError:
-                logger.warning('Unable to remove input for task %s', job_id)
+            if status == 'finished':
+                try:
+                    source.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning('Unable to remove input for task %s', job_id)
         return True

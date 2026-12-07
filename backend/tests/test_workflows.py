@@ -302,6 +302,48 @@ class WorkflowTests(unittest.TestCase):
         played.close()
         self.assertEqual(restarted.get(url.replace(first, second)).status_code, 404)
 
+    def test_failed_separation_can_retry_without_reupload(self):
+        from subprocess import CalledProcessError
+
+        worker = self.app.extensions['separation_queue']
+
+        def submit(name):
+            upload = self.client.post('/api/audio-separate/upload', data={
+                'audio': (io.BytesIO(b'original audio'), name),
+            })
+            job_id = upload.json['data']['job_id']
+            path = f'/api/audio-separate/separate?job_id={job_id}'
+            return job_id, path, self.client.post(path).json['data']
+
+        job_id, path, first = submit('track.wav')
+        _, _, second = submit('other.wav')
+        self.assertEqual((first['queue_position'], second['queue_position']), (1, 2))
+
+        def fail(command, **options):
+            (worker.output_dir(job_id) / 'partial.wav').write_bytes(b'partial output')
+            raise CalledProcessError(1, command)
+
+        with patch('app.services.separation.subprocess.run', side_effect=fail):
+            self.assertTrue(worker.run_next())
+        worker.finish(worker.claim()['id'], 'failed')
+        failed = self.client.get(f'/api/audio-separate/status?job_id={job_id}').json['data']
+        self.assertEqual(failed['status'], 'failed')
+        self.assertTrue(failed['can_retry'])
+        self.assertEqual(self.client.post(path).json['data']['status'], 'failed')
+        self.assertEqual(self.client.post(path + '&retry=1').json['data']['status'], 'queued')
+
+        def succeed(command, **options):
+            source = Path(command[command.index('--input_audio') + 1])
+            self.assertEqual(source.read_bytes(), b'original audio')
+            self.assertFalse((worker.output_dir(job_id) / 'partial.wav').exists())
+            (worker.output_dir(job_id) / 'vocals.wav').write_bytes(b'fresh output')
+
+        with patch('app.services.separation.subprocess.run', side_effect=succeed):
+            self.assertTrue(worker.run_next())
+        links = self.client.get(f'/api/audio-separate/download?job_id={job_id}').json['data']
+        self.assertEqual(links['files'], ['vocals.wav'])
+        self.assertFalse(worker.source_path(worker.get(job_id)).exists())
+
     def test_separation_worker_handles_lost_and_failed_jobs(self):
         uploaded = self.client.post('/api/audio-separate/upload', data={
             'audio': (io.BytesIO(b'music'), 'track.wav'),

@@ -3,7 +3,7 @@
   <div class="audio-separate-page container">
     <div class="page-header">
       <h1>音频分离</h1>
-      <p>上传音频文件，分离人声、伴奏、鼓点等轨道</p>
+      <p>上传音频文件，分离人声与伴奏</p>
     </div>
 
     <!-- 上传区域 -->
@@ -29,9 +29,14 @@
 
       <!-- 分离进度展示 -->
       <div v-if="isSeparating" class="separate-progress">
-        <el-progress :percentage="separateProgress" status="active" />
-        <p class="progress-text">分离中：{{ separateProgress }}% {{ separateLog }}</p>
+        <el-progress v-if="queuePosition === null" :percentage="separateProgress" status="active" />
+        <p class="progress-text" role="status">
+          {{ queuePosition === null ? separateLog : '排队位置：' + queuePosition }}
+        </p>
       </div>
+      <el-button v-if="retryJobId && !isSeparating" type="primary" @click="retrySeparation">
+        重试分离
+      </el-button>
 
       <!-- 新增：获取链接加载状态提示 -->
       <div v-if="isFetchingLinks" class="fetching-links">
@@ -85,6 +90,8 @@ const separateResult = ref([])
 const isSeparating = ref(false)
 const isFetchingLinks = ref(false) // 新增：获取链接加载状态
 const separateProgress = ref(0)
+const queuePosition = ref(null)
+const retryJobId = ref(null)
 const separateLog = ref('准备分离...')
 const fileList = ref([])
 let pollTimer = null
@@ -142,6 +149,8 @@ const customUpload = async (options) => {
     // 启动分离任务
     separateLog.value = '启动音频分离任务...';
     const jobId = uploadRes.data.job_id;
+    retryJobId.value = null;
+    separateResult.value = [];
     const runRes = await runAudioSeparate(jobId);
     console.log('分离任务启动返回：', runRes);
     
@@ -153,6 +162,7 @@ const customUpload = async (options) => {
     // 开始轮询分离状态
     isSeparating.value = true;
     separateProgress.value = 0;
+    queuePosition.value = runRes.data.queue_position ?? null;
     startPollingStatus(jobId);
 
     // 通知 el-upload 上传成功
@@ -179,6 +189,24 @@ function stopPolling() {
   pollController?.abort();
 }
 
+async function retrySeparation() {
+  const jobId = retryJobId.value
+  if (!jobId || isSeparating.value) return
+  isSeparating.value = true
+  const result = await runAudioSeparate(jobId, { retry: true })
+  if (!result.success) {
+    isSeparating.value = false
+    if (result.data?.code === 404 || result.data?.code === 409) retryJobId.value = null
+    ElMessage.error(result.message)
+    return
+  }
+  retryJobId.value = null
+  separateProgress.value = 0
+  separateLog.value = result.message
+  queuePosition.value = result.data.queue_position ?? null
+  startPollingStatus(jobId)
+}
+
 function startPollingStatus(jobId) {
   stopPolling();
   const controller = new AbortController();
@@ -189,6 +217,8 @@ function startPollingStatus(jobId) {
       const result = await getAudioSeparateStatus(jobId, controller.signal);
       if (controller.signal.aborted) return;
       const status = result.data?.status;
+      queuePosition.value = result.data?.queue_position ?? null;
+      if (status === 'failed' && result.data?.can_retry) retryJobId.value = jobId;
       if (!result.success || status === 'failed' || status === 'idle') {
         throw new Error(result.message || '分离任务已结束');
       }

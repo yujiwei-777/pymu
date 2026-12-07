@@ -178,7 +178,7 @@ curl -fsS -F 'file=@backend/app/static/uploads/pymu-demo-night.wav' \
 ../.venv/Scripts/python.exe -m flask --app run separation-worker
 ```
 
-macOS / Linux 使用 `../.venv/bin/python`。Web 与 worker 必须共用 `SEPARATION_ROOT`，默认是 `backend/instance/separation/`。该队列按单机设计，一次执行一个任务。CLI 加 `--once` 可处理至多一个排队任务后退出。模型文件、来源和运行条件见 [MVSep-MDX23 说明](backend/app/MDX23-v2-2.5-barbara/README.md)。
+macOS / Linux 使用 `../.venv/bin/python`。Web 与 worker 必须共用 `SEPARATION_ROOT`，默认是 `backend/instance/separation/`。该队列按单机设计，一次执行一个任务。页面显示排队位置，失败后可在原音频保留期间点击「重试分离」。CLI 加 `--once` 可处理至多一个排队任务后退出。模型文件、来源和运行条件见 [MVSep-MDX23 说明](backend/app/MDX23-v2-2.5-barbara/README.md)。
 
 ### AI 自博弈与 Android
 

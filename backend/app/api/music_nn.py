@@ -183,8 +183,8 @@ class MusicUploadAnalyze(Resource):
             file.save(path)
             try:
                 feature = prediction.preprocess_uploaded_audio(str(path))
-            except (ValueError, RuntimeError):
-                return response(message='无法解码上传的音频', status=400)
+            except (EOFError, OSError, ValueError, RuntimeError):
+                return response(message='音频无法解码，或采样片段没有足够的声音', status=400)
             name, index, scores = prediction.predict_uploaded_audio_style(feature)
 
         recommendations = []

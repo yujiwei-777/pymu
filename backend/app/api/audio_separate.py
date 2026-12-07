@@ -28,8 +28,10 @@ def response(job=None, message=None, code=200, **data):
     if job is not None:
         status = job['status']
         message = message or MESSAGES[status]
-        data.update(job_id=job['id'], status=status,
-                    progress=queue().progress(job), log=[message])
+        tasks = queue()
+        data.update(job_id=job['id'], status=status, progress=tasks.progress(job),
+                    queue_position=tasks.queue_position(job), can_retry=tasks.can_retry(job),
+                    log=[message])
     return {'success': code < 400, 'data': {'code': code, 'msg': message, **data}}, code
 
 
@@ -56,9 +58,12 @@ class AudioUpload(Resource):
 @audio_ns.route('/separate')
 class AudioSeparate(Resource):
     def post(self):
-        job = queue().submit(current_job_id())
+        retry = request.args.get('retry') == '1'
+        job = queue().submit(current_job_id(), retry=retry)
         if job is None:
             return response(message='请先上传音频文件', code=404)
+        if retry and job['status'] == 'failed':
+            return response(job, message='原始音频已不可用，请重新上传', code=409)
         return response(job)
 
 
