@@ -17,6 +17,7 @@ recommend_item_model = api.model('RecommendItem', {
     'summary': fields.String(description='物品简介'),
     'detail': fields.String(description='物品详情'),
     'cover_image': fields.String(description='封面图片'),
+    'file_path': fields.String(description='可试听的音频地址'),
     'price': fields.Float(description='价格'),
     'category_id': fields.Integer(description='分类ID'),
     'category_name': fields.String(description='分类名称'),
@@ -27,6 +28,7 @@ recommend_item_model = api.model('RecommendItem', {
     'avg_rating': fields.Float(description='平均评分'),
     'hot_score': fields.Float(description='热度分数'),
     'similarity_score': fields.Float(description='相似度分数'),
+    'recommendation_reason': fields.String(description='推荐来源：collaborative、genre 或 popular'),
     'status': fields.Integer(description='状态'),
     'created_at': fields.String(description='创建时间')
 })
@@ -115,29 +117,13 @@ class ItemBasedRecommend(Resource):
         """获取相似物品推荐"""
         item = Item.query.filter_by(id=item_id, status=1).first_or_404()
         
-        # Simple item-based recommendation
-        # Get items from the same category
-        similar_items = Item.query.filter(
-            Item.category_id == item.category_id,
-            Item.id != item_id,
-            Item.status == 1
-        ).order_by(desc(Item.hot_score)).limit(20).all()
-        
-        items_data = []
-        for similar_item in similar_items:
-            item_dict = similar_item.to_dict()
-            # Calculate simple similarity based on category and price range
-            price_diff = abs(similar_item.price - item.price) if similar_item.price and item.price else 0
-            similarity = 1.0 - min(price_diff / 100, 1.0)  # Simple similarity calculation
-            item_dict['similarity_score'] = round(similarity, 2)
-            items_data.append(item_dict)
-        
-        # Sort by similarity score
-        items_data.sort(key=lambda x: x['similarity_score'], reverse=True)
-        
         return {
             'item': item.to_dict(),
-            'recommendations': items_data[:10]  # Return top 10
+            'recommendations': [
+                {**track.to_dict(), 'similarity_score': round(score, 4) if score is not None else None,
+                 'recommendation_reason': reason}
+                for track, score, reason in RecommendationService.related_tracks(item)
+            ]
         }, 200
 
 
@@ -158,7 +144,7 @@ class PopularRecommend(Resource):
             query = query.filter_by(category_id=category_id)
         
         # Get popular items based on hot score
-        popular_items = query.order_by(desc(Item.hot_score)).limit(limit).all()
+        popular_items = query.order_by(desc(Item.hot_score), Item.id).limit(limit).all()
         
         return {
             'items': [item.to_dict() for item in popular_items],
@@ -178,7 +164,7 @@ class NewItemsRecommend(Resource):
         
         # Get newest items
         new_items = Item.query.filter_by(status=1)\
-            .order_by(desc(Item.created_at))\
+            .order_by(desc(Item.created_at), Item.id.desc())\
             .limit(limit).all()
         
         return {

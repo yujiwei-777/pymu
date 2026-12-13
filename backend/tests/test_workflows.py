@@ -77,6 +77,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(warm.get_json()['recommendations']), 2)
         self.assertEqual(len(RecommendationService.find_similar_items(items[0].id)), 5)
 
+    def test_related_tracks_prioritize_feedback_then_genre_then_popularity(self):
+        genre = Category(name='Pop')
+        source = Item(name='Source', category=self.category, price=20)
+        same = Item(name='Same', category=self.category, price=20)
+        popular = Item(name='Popular', category=genre, hot_score=90)
+        match = Item(name='Match', category=genre, price=99)
+        hidden = Item(name='Hidden', category=self.category, status=0)
+        db.session.add_all([source, same, popular, match, hidden])
+        db.session.commit()
+        path = f'/api/recommend/item-based/{source.id}'
+        cold = self.client.get(path).get_json()['recommendations']
+        self.assertEqual([row['id'] for row in cold], [same.id, popular.id, match.id])
+        self.assertTrue(all(row['similarity_score'] is None for row in cold))
+        for track in (source, match, hidden):
+            db.session.add(UserRating(user_id=self.user.id, item_id=track.id, rating=4))
+        db.session.commit()
+        rows = self.client.get(path).get_json()['recommendations']
+        self.assertEqual([row['id'] for row in rows], [match.id, same.id, popular.id])
+        self.assertEqual([row['recommendation_reason'] for row in rows], ['collaborative', 'genre', 'popular'])
+        self.assertEqual(rows[0]['similarity_score'], 1.0)
+
     def test_track_interactions_and_recommendation_fallback(self):
         first = Item(name='First track', category=self.category)
         second = Item(name='Second track', category=self.category)
@@ -255,8 +276,10 @@ class WorkflowTests(unittest.TestCase):
             result = runner.invoke(args=['seed-demo'])
             self.assertEqual(result.exit_code, 0, result.exception)
         self.assertEqual(Item.query.filter(Item.file_path.contains('pymu-demo-')).count(), 3)
-        track = Item.query.filter(Item.file_path.contains('pymu-demo-')).first()
-        result = self.client.get(track.file_path, headers={'Range': 'bytes=0-3'})
+        popular = self.client.get('/api/recommend/popular').get_json()['items']
+        previews = [row['file_path'] for row in popular if 'pymu-demo-' in (row['file_path'] or '')]
+        self.assertEqual(len(set(previews)), 3)
+        result = self.client.get(previews[0], headers={'Range': 'bytes=0-3'})
         self.assertEqual(result.status_code, 206)
         self.assertEqual(result.data, b'RIFF')
         result.close()

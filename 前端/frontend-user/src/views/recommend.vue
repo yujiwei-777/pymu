@@ -13,7 +13,7 @@
           </el-alert>
           <el-empty v-else-if="!personal.list.length" description="暂无推荐曲目" />
           <div v-else class="grid">
-            <movie-card v-for="m in personal.list" :key="m.id" :item="m" @click="$router.push(`/items/${m.id}`)" />
+            <TrackCard v-for="m in personal.list" :key="m.id" :item="m" />
           </div>
           <div v-if="personal.total > personal.per_page" style="display:flex;justify-content:center;margin:14px 0;">
             <el-pagination background layout="prev, pager, next" :total="personal.total" :page-size="personal.per_page" :current-page="personal.page" @current-change="(p)=>{personal.page=p; loadPersonal()}" />
@@ -32,7 +32,7 @@
         </el-alert>
         <el-empty v-else-if="!popular.list.length" description="当前分类暂无热门曲目" />
         <div v-else class="grid">
-          <movie-card v-for="m in popular.list" :key="m.id" :item="m" @click="$router.push(`/items/${m.id}`)" />
+          <TrackCard v-for="m in popular.list" :key="m.id" :item="m" />
         </div>
       </el-tab-pane>
     </el-tabs>
@@ -44,7 +44,7 @@ import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useUserStore } from '../store/user'
 import { getPersonalized, getPopular } from '../api/recommend'
 import { getCategories } from '../api/items'
-import MovieCard from '../components/movie-card.vue'
+import TrackCard from '../components/TrackCard.vue'
 
 const user = useUserStore()
 const active = ref('personal')

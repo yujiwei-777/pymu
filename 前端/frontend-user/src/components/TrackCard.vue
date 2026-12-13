@@ -1,12 +1,15 @@
 <template>
-  <div class="card album" @click="$emit('click')">
+  <div class="card album">
     <div class="thumb">
       <img :src="cover" :alt="item.name" loading="lazy" />
       <div class="badge" v-if="item.avg_rating">评分 {{ Number(item.avg_rating).toFixed(1) }}</div>
-      <div class="vinyl"></div>
+      <button v-if="item.file_path" class="listen" :aria-label="`试听${item.name}`" :title="`试听${item.name}`" @click="play">
+        <el-icon :size="24"><VideoPlay /></el-icon>
+      </button>
     </div>
     <div class="info">
-      <div class="title" :title="item.name">{{ item.name }}</div>
+      <RouterLink class="title" :to="`/items/${item.id}`" :title="item.name">{{ item.name }}</RouterLink>
+      <div class="reason" v-if="reason">{{ reason }}</div>
       <div class="meta">
         <span v-if="item.category_name" class="tag">{{ item.category_name }}</span>
         <span class="stat">赞 {{ item.like_count || 0 }}</span>
@@ -15,13 +18,24 @@
     </div>
   </div>
   
-  </template>
+</template>
 
 <script setup>
 import { computed } from 'vue'
 import { assetUrl } from '../api/http'
+import { VideoPlay } from '@element-plus/icons-vue'
+import { useAudioStore } from '../store/audio'
 
 const props = defineProps({ item: { type: Object, required: true } })
+const audio = useAudioStore()
+function play() {
+  const track = props.item
+  audio.updatePlayAudio(assetUrl(track.file_path), {
+    title: track.name, cover: cover.value, artist: track.artist || track.category_name, album: track.album
+  })
+}
+const reasons = { collaborative: '听众偏好相近', genre: '同风格曲目', popular: '热门精选' }
+const reason = computed(() => reasons[props.item.recommendation_reason])
 
 const cover = computed(() => {
   const i = props.item
@@ -32,6 +46,8 @@ const cover = computed(() => {
 
 <style scoped>
 .album {
+  position: relative;
+  min-width: 0;
   cursor: pointer;
   overflow: hidden;
   border-radius: var(--radius);
@@ -51,18 +67,9 @@ const cover = computed(() => {
   overflow: hidden;
 }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; filter: saturate(1.05); }
-.vinyl {
-  position: absolute;
-  right: -18%;
-  bottom: -18%;
-  width: 70%;
-  aspect-ratio: 1 / 1;
-  border-radius: 50%;
-  background: radial-gradient(circle at 40% 40%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 45%),
-    conic-gradient(from 0deg, rgba(16, 192, 181, 0.35), rgba(243, 178, 76, 0.35), rgba(16, 192, 181, 0.28));
-  opacity: .85;
-  filter: blur(0.4px);
-}
+.listen { position:absolute; bottom:10px; right:10px; z-index:2; width:42px; height:42px; display:grid; place-items:center; border:0; border-radius:50%; color:#072723; background:#66f3dc; cursor:pointer; }
+.listen:hover { background:white; }
+.title::after { content:''; position:absolute; inset:0; z-index:1; }
 .badge {
   position: absolute;
   right: 12px;
@@ -77,6 +84,8 @@ const cover = computed(() => {
 }
 .info { padding: 12px 14px 14px; }
 .title {
+  color: inherit;
+  text-decoration: none;
   font-weight: 800;
   line-height: 1.35;
   max-height: 2.7em;
@@ -86,7 +95,8 @@ const cover = computed(() => {
   -webkit-box-orient: vertical;
   font-family: "Sora", "Space Grotesk", "Segoe UI", system-ui, sans-serif;
 }
-.meta { margin-top: 10px; display: flex; gap: 10px; align-items: center; color: var(--theme-muted); font-size: 12px; }
+.reason { margin-top: 5px; font-size: 13px; color: #8ff4ec; }
+.meta { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--theme-muted); font-size: 12px; }
 .tag { background: rgba(16, 192, 181, 0.14); color: #8ff4ec; border-radius: 10px; padding: 3px 8px; font-weight: 700; border: 1px solid rgba(16, 192, 181, 0.26); }
 .stat { color: var(--theme-muted); }
 </style>

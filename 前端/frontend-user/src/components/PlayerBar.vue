@@ -54,7 +54,7 @@
             :alt="audioStore.songInfo.title || '全屏歌曲封面'"
           >
           <h2 class="fullscreen-title">{{ audioStore.songInfo.title }}</h2>
-          <p class="fullscreen-artist">{{ audioStore.songInfo.artist }} - {{ audioStore.songInfo.album }}</p>
+          <p class="fullscreen-artist">{{ audioStore.songInfo.artist }}<span v-if="audioStore.songInfo.album !== '未知专辑'"> · {{ audioStore.songInfo.album }}</span></p>
           
           <!-- 简化的控制面板 -->
           <div class="visualization-controls">
@@ -89,8 +89,8 @@
               <span class="stat-value">{{ formatTime(audioStore.duration) }}</span>
             </div>
             <div class="stat-row">
-              <span class="stat-label">采样率：</span>
-              <span class="stat-value">{{ sampleRate || 44100 }} Hz</span>
+              <span class="stat-label">分析采样率</span>
+              <span class="stat-value">{{ sampleRate ? `${sampleRate} Hz` : '待播放' }}</span>
             </div>
             <div class="stat-row">
               <span class="stat-label">动态范围：</span>
@@ -109,17 +109,15 @@
             <div class="time-scale">
               <div class="scale-values">
                 <span v-for="time in timeScaleMarkers" :key="time">
-                  {{ formatTimeShort(time) }}
+                  {{ time.toFixed(1) }} ms
                 </span>
               </div>
-              <div class="scale-label">时间 (s)</div>
             </div>
             
             <!-- 波形分析信息 -->
             <div class="spectrogram-info">
               <h3>波形分析</h3>
-              <p>FFT大小：{{ fftSize }} 点</p>
-              <p>采样率：{{ sampleRate || 44100 }} Hz</p>
+              <p>采样窗口 {{ fftSize }} 点</p>
               <p>动态范围：{{ dynamicRange }} dB</p>
             </div>
           </div>
@@ -160,7 +158,7 @@ const canvasRef = ref(null)
 const isExpanded = ref(false)
 const freezeDisplay = ref(false)
 const analysisEnabled = ref(true)
-const sampleRate = ref(44100)
+const sampleRate = ref(0)
 const dynamicRange = ref(60)
 const fftSize = 2048
 const timeData = new Float32Array(fftSize)
@@ -176,8 +174,9 @@ let errorReported = false
 let previousOverflow = ''
 
 const timeScaleMarkers = computed(() => {
-  const maxTime = audioStore.duration || 10
-  return Array.from({ length: 6 }, (_, index) => maxTime * index / 5)
+  if (!sampleRate.value) return []
+  const maxTime = (timeData.length - 1) * 1000 / sampleRate.value
+  return Array.from({ length: 5 }, (_, index) => maxTime * index / 4)
 })
 
 function reportAudioError(message) {
@@ -427,10 +426,6 @@ function formatTime(time) {
   const minutes = Math.floor(time / 60)
   const seconds = Math.floor(time % 60)
   return [minutes, seconds].map(part => String(part).padStart(2, '0')).join(':')
-}
-
-function formatTimeShort(time) {
-  return time < 60 ? time.toFixed(1) + 's' : formatTime(time)
 }
 
 watch(dynamicRange, () => {
@@ -694,7 +689,7 @@ onUnmounted(() => {
 .player-bar .fullscreen-content {
   max-width: 1600px;
   width: 100%;
-  margin: 0 auto;
+  margin: auto;
   display: flex;
   gap: 40px;
   padding: 0;
@@ -896,6 +891,7 @@ onUnmounted(() => {
 
 /* 右侧可视化区域 */
 .player-bar .visualization-right {
+  min-width:0;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -926,7 +922,7 @@ onUnmounted(() => {
   bottom: 0;
   height: 40px;
   background: linear-gradient(0deg, rgba(0, 0, 0, 0.8), transparent);
-  padding: 10px 60px 10px 60px;
+  padding: 10px;
   display: flex;
   justify-content: space-between;
 }
@@ -941,17 +937,6 @@ onUnmounted(() => {
   color: var(--am-text-gray);
   font-size: 11px;
   opacity: 0.7;
-}
-
-.player-bar .time-scale .scale-label {
-  position: absolute;
-  right: 20px;
-  bottom: 10px;
-  writing-mode: horizontal-tb;
-  transform: none;
-  margin: 0;
-  color: var(--am-text-gray);
-  font-size: 12px;
 }
 
 /* 波形分析信息 */
@@ -1022,27 +1007,32 @@ onUnmounted(() => {
     margin: 0 auto;
   }
   
-  .player-bar .spectrogram-info {
-    position: relative;
-    top: auto;
-    right: auto;
-    max-width: 100%;
-    margin-top: 20px;
-  }
+  .player-bar .visualization-right {flex:none;order:-1}
+  .player-bar .visualization-container {flex:none;height:300px}
+  .player-bar .spectrogram-info {display:none}
+  .player-bar .time-scale .scale-values span:nth-child(even) {display:none}
 }
 
 @media (max-width: 768px) {
   .player-bar .player-controls {
-    padding: 0 10px;
-    gap: 10px;
+    display:grid;
+    grid-template-columns:minmax(0,1fr) 44px 40px;
+    grid-template-rows:52px 24px;
+    padding:0 12px;
+    gap:0 8px;
   }
-  
+  .player-bar .player-core { display:contents; }
+  .player-bar .control-buttons { grid-area:1 / 2; }
+  .player-bar .progress-container { grid-area:2 / 1 / 3 / -1; max-width:none; }
+  .player-bar .song-cover {width:40px;height:40px}
   .player-bar .song-info {
-    width: 180px;
+    width:100%;
+    min-width:0;
   }
   
   .player-bar .player-actions {
-    width: 60px;
+    grid-area:1 / 3;
+    width:40px;
   }
   
   .player-bar .fullscreen-area {

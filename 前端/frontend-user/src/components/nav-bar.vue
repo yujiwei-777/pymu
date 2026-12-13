@@ -6,7 +6,7 @@
           <div class="disc-hole"></div>
         </div>
         <div class="titles">
-          <div class="eyebrow">Sonic Picks</div>
+          <div class="eyebrow">PyMu</div>
           <div class="title">{{ title }}</div>
           <div class="subtitle">{{ quote }}</div>
         </div>
@@ -39,7 +39,7 @@
       <!-- 新增滚动容器包裹menu-panel -->
       <div class="menu-scroll-wrapper">
         <div class="menu-panel">
-          <el-menu mode="horizontal" :default-active="active" :ellipsis="false" @select="onMenuSelect">
+          <el-menu mode="horizontal" :default-active="active" @select="onMenuSelect">
             <el-menu-item index="/">首页</el-menu-item>
             <el-menu-item index="/items">音乐库</el-menu-item>
             <el-menu-item index="/recommend">为你推荐</el-menu-item>
@@ -216,7 +216,7 @@ function onMenuSelect(index) {
 
 .rail {
   display: grid;
-  grid-template-columns: 2fr 1.1fr;
+  grid-template-columns: minmax(0,2fr) minmax(0,1.1fr);
   gap: 16px;
   align-items: center;
   padding: 0 0 16px;
@@ -261,7 +261,7 @@ function onMenuSelect(index) {
   background: transparent;
   border-bottom: none;
   /* 修改：取消换行，改为inline-flex确保横向排列 */
-  display: inline-flex;
+  display: flex;
   flex-wrap: nowrap;
   gap: 4px;
 }
@@ -287,7 +287,7 @@ function onMenuSelect(index) {
 
 @media (max-width: 1024px) {
   .masthead { grid-template-columns: 1fr; padding: 14px 0; }
-  .rail { grid-template-columns: 1fr; }
+  .rail { grid-template-columns: minmax(0,1fr); }
   .menu-panel, .search-panel { padding: 10px; }
 }
 

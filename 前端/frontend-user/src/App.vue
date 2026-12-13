@@ -39,7 +39,10 @@ import PlayerBar from './components/PlayerBar.vue'
 <style scoped>
 /* 调整主内容区底部内边距，避免被播放器遮挡（原36px改为100px） */
 .main { padding: 18px 0 100px; }
-.app-root { min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
+.app-root { min-height: 100vh; display: grid; grid-template-columns:minmax(0,1fr); grid-template-rows: auto 1fr auto; }
+.site-footer {padding-bottom:100px}
+.site-footer .container {box-sizing:border-box}
+.site-footer .container,.site-footer .container > div {flex-wrap:wrap}
 a { color: var(--theme-primary); text-decoration: none; }
 a:hover { color: var(--theme-primary-600); }
 </style>

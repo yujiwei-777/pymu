@@ -37,7 +37,7 @@
           </el-button>
           <el-button :type="item.is_liked ? 'success':'primary'" @click="toggleLike" :loading="op.like" :disabled="!authed">{{ item.is_liked ? '已点赞' : '点赞' }}</el-button>
           <el-button :type="item.is_collected ? 'warning':'info'" @click="toggleCollect" :loading="op.collect" :disabled="!authed">{{ item.is_collected ? '已收藏' : '收藏' }}</el-button>
-          <div style="display:flex;align-items:center;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>我的评分:</span>
             <el-rate v-model="myRating" @change="onRate" :disabled="!authed" />
             <span class="muted">平均: {{ Number(item.avg_rating || 0).toFixed(1) }}</span>
@@ -52,9 +52,9 @@
     </div>
 
     <section v-if="similar.length" class="section">
-      <h3>相似音乐</h3>
+      <h3>接着听</h3>
       <div class="grid">
-        <movie-card v-for="m in similar" :key="m.id" :item="m" @click="$router.push(`/items/${m.id}`)" />
+        <TrackCard v-for="m in similar" :key="m.id" :item="m" />
       </div>
     </section>
 
@@ -81,7 +81,7 @@ import {
   viewItem
 } from '../api/items'
 import { getItemBased } from '../api/recommend'
-import MovieCard from '../components/movie-card.vue'
+import TrackCard from '../components/TrackCard.vue'
 import CommentList from '../components/comment-list.vue'
 import { useUserStore } from '../store/user'
 // 引入全局音频状态
@@ -109,7 +109,7 @@ function playMusic() {
   }
   audioStore.updatePlayAudio(musicUrl.value, {
     title: item.value.name,
-    artist: item.value.artist,
+    artist: item.value.artist || item.value.category_name,
     album: item.value.album,
     cover: cover.value
   })
@@ -201,7 +201,7 @@ async function onRate(v) {
 </script>
 
 <style scoped>
-.detail { display: grid; gap: 16px; }
+.detail { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; }
 .head { display:grid; grid-template-columns: 360px 1fr; gap: 18px; padding: 16px; background: radial-gradient(520px 260px at 14% 10%, rgba(16, 192, 181, 0.12), transparent 60%), rgba(14, 22, 38, 0.9); }
 .cover { 
   position: relative; 
@@ -240,5 +240,13 @@ async function onRate(v) {
 .content-body { color: var(--theme-text); line-height: 1.8; }
 .muted { color: var(--theme-muted) }
 .grid { display:grid; grid-template-columns: repeat(5, 1fr); gap: 14px; }
-@media (max-width: 1024px) { .head { grid-template-columns: 1fr; } }
+@media (max-width: 1024px) {
+  .head { grid-template-columns: minmax(0,1fr); }
+  .cover { width:min(100%,320px); aspect-ratio:1; margin:auto; }
+  .grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@media (max-width: 640px) {
+  .grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .row :deep(.el-button) { margin:0 !important; }
+}
 </style>

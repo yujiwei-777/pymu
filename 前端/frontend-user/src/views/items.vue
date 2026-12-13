@@ -55,7 +55,7 @@
     <el-empty v-else-if="list.length === 0" description="暂无音乐" />
 
     <div v-else class="grid">
-      <movie-card v-for="m in list" :key="m.id" :item="m" @click="$router.push(`/items/${m.id}`)" />
+      <TrackCard v-for="m in list" :key="m.id" :item="m" />
     </div>
 
     <div style="display:flex; justify-content:center; margin: 14px 0;">
@@ -68,7 +68,7 @@
 import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getItems, getCategories } from '../api/items'
-import MovieCard from '../components/movie-card.vue'
+import TrackCard from '../components/TrackCard.vue'
 
 const route = useRoute()
 const router = useRouter()

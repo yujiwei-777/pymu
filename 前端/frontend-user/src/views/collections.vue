@@ -4,7 +4,7 @@
     <el-empty v-if="list.length===0" description="暂无收藏的音乐" />
     <div v-else class="grid">
       <div class="card item" v-for="m in list" :key="m.id">
-        <movie-card :item="m" @click="$router.push(`/items/${m.id}`)" />
+        <TrackCard :item="m" />
         <div style="padding:10px; display:flex; justify-content:flex-end;">
           <el-popconfirm title="取消收藏该音乐？" @confirm="remove(m.id)">
             <template #reference>
@@ -21,7 +21,7 @@
 import { onMounted, ref } from 'vue'
 import { getCollections } from '../api/user'
 import { uncollectItem } from '../api/items'
-import MovieCard from '../components/movie-card.vue'
+import TrackCard from '../components/TrackCard.vue'
 
 const list = ref([])
 async function load() {

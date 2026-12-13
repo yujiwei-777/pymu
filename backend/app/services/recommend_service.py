@@ -1,7 +1,7 @@
 """Item-based collaborative filtering using observed interactions."""
 from collections import defaultdict
 from itertools import combinations
-from math import sqrt
+from app.services.ranking import TrackIndex, cosine
 
 from sqlalchemy import func
 from sqlalchemy.orm import joinedload
@@ -43,16 +43,7 @@ class RecommendationService:
                 items[item_id][user_id] = score
         return items
 
-    @staticmethod
-    def calculate_cosine_similarity(first, second):
-        common_users = first.keys() & second.keys()
-        dot = first_norm = second_norm = 0.0
-        for user in common_users:
-            a, b = first[user], second[user]
-            dot += a * b
-            first_norm += a * a
-            second_norm += b * b
-        return dot / sqrt(first_norm * second_norm) if first_norm and second_norm else 0.0
+    calculate_cosine_similarity = staticmethod(cosine)
 
     @classmethod
     def build_similarity_matrix(cls, user_item_matrix):
@@ -89,27 +80,8 @@ class RecommendationService:
             )
             return [(item, None) for item in popular.items], popular.total
 
-        matrix = cls.build_user_item_matrix()
-        ratings = cls.item_ratings(matrix)
-        history = matrix.get(user_id, {})
-        candidates = query.with_entities(Item.id).order_by(Item.hot_score.desc(), Item.id).all()
-        ranked = []
-        for (item_id,) in candidates:
-            if item_id not in ratings or item_id in history:
-                continue
-            similarities = {
-                seen: cls.calculate_cosine_similarity(ratings[item_id], ratings[seen])
-                for seen in history
-            }
-            score = cls.predict_user_item_score(user_id, item_id, matrix, {item_id: similarities})
-            if score > 0:
-                ranked.append((item_id, score))
-
-        ranked.sort(key=lambda row: (-row[1], row[0]))
-        scored_ids = {item_id for item_id, _ in ranked}
-        ranked.extend((item_id, None) for (item_id,) in candidates
-                      if item_id not in scored_ids and item_id not in history)
-        ranked.extend((item_id, None) for (item_id,) in candidates if item_id in history)
+        catalog = [key for key, in query.with_entities(Item.id).order_by(Item.hot_score.desc(), Item.id)]
+        ranked = TrackIndex(cls.build_user_item_matrix()).rank(user_id, catalog)
         start = (page - 1) * per_page
         selected = ranked[start:start + per_page]
         if not selected:
@@ -129,17 +101,27 @@ class RecommendationService:
 
     @classmethod
     def find_similar_items(cls, item_id, num_items=10):
-        ratings = cls.item_ratings(cls.build_user_item_matrix())
-        if item_id not in ratings:
+        scores = TrackIndex(cls.build_user_item_matrix()).neighbors(item_id)
+        if not scores:
             return []
-        similarities = [
-            (other, cls.calculate_cosine_similarity(ratings[item_id], scores))
-            for other, scores in ratings.items() if other != item_id
-        ]
-        return sorted(
-            ((other, similarity) for other, similarity in similarities if similarity > 0),
-            key=lambda row: (-row[1], row[0]),
-        )[:num_items]
+        visible = Item.query.with_entities(Item.id).filter(Item.status == 1, Item.id.in_(scores.keys()))
+        return sorted(((key, scores[key]) for key, in visible),
+                      key=lambda row: (-row[1], row[0]))[:num_items]
+
+    @classmethod
+    def related_tracks(cls, item, limit=10):
+        query = Item.query.filter(Item.status == 1, Item.id != item.id).options(joinedload(Item.category))
+        scores = dict(cls.find_similar_items(item.id, limit))
+        matches = {track.id: track for track in query.filter(Item.id.in_(scores.keys()))} if scores else {}
+        rows = [(matches[key], score, 'collaborative') for key, score in scores.items() if key in matches]
+        if len(rows) < limit:
+            fallback = query.filter(~Item.id.in_(scores.keys())).order_by(
+                (Item.category_id == item.category_id).desc(), Item.hot_score.desc(), Item.id
+            ).limit(limit - len(rows))
+            for track in fallback:
+                reason = 'genre' if track.category_id == item.category_id else 'popular'
+                rows.append((track, None, reason))
+        return rows
 
     get_user_item_matrix = build_user_item_matrix
     recommend_items_for_user = get_personalized_recommendations

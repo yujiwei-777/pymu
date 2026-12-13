@@ -1,5 +1,5 @@
 <template>
-  <el-carousel height="320px" :interval="5000" arrow="always" indicator-position="outside">
+  <el-carousel v-if="banners.length" height="320px" :interval="5000" arrow="always" indicator-position="outside">
     <el-carousel-item v-for="b in banners" :key="b.id">
       <div class="slide" @click="go(b.link_url)">
         <img :src="assetUrl(b.image_path)" :alt="b.title" />
